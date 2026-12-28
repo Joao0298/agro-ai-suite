@@ -57,3 +57,18 @@ Os exemplos de notas fiscais, sensores IoT, rotas e histórico de entregas prese
 ## Autor
 
 **João Felipe Nunes da Silva** — Big Data no Agronegócio & Inteligência Artificial.
+
+## AgroLog MCP — Export Logistics Foundation
+
+The export logistics foundation is being developed as two independent MCP servers:
+- [agrolog-mcp](./agrolog-mcp): deterministic freight, indicative FOB parity, weighbill and shipment-window tools, plus a non-blocking tax shadow adapter.
+- [arquivos-baixados-mcp](./arquivos-baixados-mcp): sandboxed CSV/XLSX/PDF/JSON/TXT/XML discovery and extraction under DOWNLOADS_DIR, with redaction and explicitly confirmed organization.
+- [PRD](./docs/PRD-AGROLOG-MCP.md): requirements, assumptions, security boundaries and roadmap.
+
+These modules do not replace the existing [AgroLogistics demo MCP](./agrologistics-mcp). External market feeds, TMS/terminal integrations, fiscal engine connectivity and OCR for scanned documents, live market feeds, TMS/terminal integrations and fiscal engine connectivity are not connected in this foundation.
+
+## Additional MCP servers (AgroLOB + Downloads)
+
+- [AgroLOB MCP](./agrolob-mcp): commodity quote stub, crop estimate, weather stub, agricultural unit conversion, source-status resource and crop-margin prompt.
+- [Downloads MCP](./arquivos-baixados-mcp): sandboxed CSV/XLSX/PDF/JSON/TXT/XML listing, reading, search and explicitly confirmed organization.
+- [Complete setup, contracts, security and client configuration](./docs/MCP-SERVERS.md).

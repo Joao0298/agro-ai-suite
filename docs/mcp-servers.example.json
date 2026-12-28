@@ -1,0 +1,38 @@
+{
+  "mcpServers": {
+    "agrolob-mcp": {
+      "command": "python",
+      "args": [
+        "-m",
+        "agrolob_mcp.server"
+      ],
+      "env": {
+        "PYTHONPATH": "<ABSOLUTE_PATH_TO_REPO>/agrolob-mcp/src",
+        "MCP_TRANSPORT": "stdio"
+      }
+    },
+    "arquivos-baixados-mcp": {
+      "command": "python",
+      "args": [
+        "-m",
+        "arquivos_baixados_mcp.server"
+      ],
+      "env": {
+        "PYTHONPATH": "<ABSOLUTE_PATH_TO_REPO>/arquivos-baixados-mcp/src",
+        "DOWNLOADS_DIR": "<ABSOLUTE_PATH_TO_ALLOWED_DOWNLOADS>",
+        "MCP_TRANSPORT": "stdio"
+      }
+    },
+    "agrolog-mcp": {
+      "command": "python",
+      "args": [
+        "-m",
+        "agrolog_mcp.server"
+      ],
+      "env": {
+        "PYTHONPATH": "<ABSOLUTE_PATH_TO_REPO>/agrolog-mcp/src",
+        "MCP_TRANSPORT": "stdio"
+      }
+    }
+  }
+}

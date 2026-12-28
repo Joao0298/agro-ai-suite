@@ -1,0 +1,16 @@
+[build-system]
+requires=["setuptools>=69"]
+build-backend="setuptools.build_meta"
+[project]
+name="agrolog-mcp"
+version="0.1.0"
+requires-python=">=3.11"
+dependencies=["mcp>=1.9,<2"]
+[project.optional-dependencies]
+dev=["pytest>=8","pytest-cov>=5"]
+[project.scripts]
+agrolog-mcp="agrolog_mcp.server:main"
+[tool.setuptools.packages.find]
+where=["src"]
+[tool.pytest.ini_options]
+testpaths=["tests"]

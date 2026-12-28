@@ -22,3 +22,10 @@ agrochain-insights/outputs/
 Thumbs.db
 .vscode/
 .idea/
+
+# Python test and quality artifacts
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
