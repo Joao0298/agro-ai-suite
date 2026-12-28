@@ -1,0 +1,24 @@
+# Environment & secrets
+.env
+.env.local
+*.env
+
+# Node / Vite
+node_modules/
+dist/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# Generated artifacts
+agrochain-insights/outputs/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

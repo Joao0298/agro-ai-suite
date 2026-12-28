@@ -1,0 +1,5 @@
+{
+  "name": "AgroLog AI Dashboard",
+  "description": "A sophisticated dashboard for an agricultural logistics platform that uses AI to process unstructured documents, optimize routes, and provide complete observability of the supply chain.",
+  "requestFramePermissions": []
+}
