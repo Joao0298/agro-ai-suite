@@ -1,108 +1,173 @@
+import React, { useEffect, useState } from 'react';
+import { invokeMcpTool } from '../services/gatewayService';
 
-import React from 'react';
-
-const daysOfWeek = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-const calendarDays = Array.from({ length: 35 }, (_, i) => {
-    const day = i - 4; // Start from 26 of previous month
-    if (day > 0 && day <= 30) return day;
-    if (day > 30) return day - 30;
-    return 26 + i;
-});
-const isCurrentMonth = (day: number, index: number) => {
-    if (index < 5 && day > 20) return false;
-    if (index > 28 && day < 10) return false;
-    return true;
+interface CorridorWeather {
+  key: string;
+  nome: string;
+  uf: string;
+  status: string;
+  source?: string;
+  diasChuva: number | null;
+  precipitacaoMm: number | null;
+  atrasoOlsDias: number | null;
+  nota?: string;
 }
 
-const mockEvents = [
-    { day: 7, title: 'Rio Grande do Sul, Pass...', color: 'bg-yellow-400', icon: '☀️' },
-    { day: 8, title: 'Paraná, Cascavel - 21.70...', color: 'bg-blue-300', icon: '💧' },
-    { day: 9, title: 'Bahia, Luís Eduardo Ma...', color: 'bg-purple-300', icon: '🌱' },
+const CORRIDORS = [
+  { key: 'paranagua_pr', nome: 'Porto de Paranaguá', uf: 'PR' },
+  { key: 'santos_sp', nome: 'Porto de Santos', uf: 'SP' },
+  { key: 'sao_francisco_do_sul_sc', nome: 'Porto de São Francisco do Sul', uf: 'SC' },
+  { key: 'rio_grande_rs', nome: 'Porto de Rio Grande', uf: 'RS' },
+  { key: 'itaqui_ma', nome: 'Porto do Itaqui', uf: 'MA' },
 ];
 
-const FilterButton: React.FC<{label: string}> = ({ label }) => (
-    <button className="bg-card border border-border px-3 py-1.5 rounded-md text-sm font-medium flex items-center text-foreground">
-        {label}
-        <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 ml-1 text-muted-foreground" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" /></svg>
-    </button>
-);
-
-const RightHeaderButton: React.FC<{label: string, value?: string}> = ({ label, value }) => (
-    <button className="text-muted-foreground hover:text-foreground font-medium text-sm flex items-center">
-        {label} 
-        {value && <span className="ml-1 bg-muted text-muted-foreground text-xs font-bold rounded-full h-5 w-5 flex items-center justify-center">{value}</span>}
-    </button>
-);
-
 const WeatherCalendar: React.FC = () => {
-    return (
-        <div className="p-6 h-full flex flex-col bg-background">
-            <header className="pb-4">
-                <div className="flex items-start justify-between">
-                    <div>
-                        <h1 className="text-2xl font-bold text-foreground">Weather Calendar</h1>
-                        <p className="text-muted-foreground mt-1 max-w-2xl">
-                            View and analyze historical and real-time weather data alongside AI-generated f... <a href="#" className="text-agrolog-blue font-medium">More</a>
-                        </p>
-                    </div>
-                    <button className="bg-foreground text-background font-semibold py-2 px-4 rounded-md hover:opacity-90 transition-colors whitespace-nowrap">
-                        Add record
-                    </button>
-                </div>
-                <div className="mt-4 flex items-center space-x-2">
-                    <FilterButton label="Forecast Type" />
-                    <FilterButton label="Date Range" />
-                    <div className="flex-grow"/>
-                    <RightHeaderButton label="Filter"/>
-                    <RightHeaderButton label="Sort" value="1"/>
-                    <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 text-muted-foreground" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" /></svg>
-                </div>
-            </header>
+  const [allowLive, setAllowLive] = useState<boolean>(false);
+  const [loading, setLoading] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
+  const [items, setItems] = useState<CorridorWeather[]>(
+    CORRIDORS.map((c) => ({
+      ...c,
+      status: 'offline_ou_aguardando',
+      diasChuva: null,
+      precipitacaoMm: null,
+      atrasoOlsDias: null,
+    }))
+  );
 
-            <div className="flex-1 border border-border bg-card rounded-lg p-4 flex flex-col">
-                <div className="flex items-center mb-4">
-                    <h2 className="text-xl font-semibold text-foreground">November 2026</h2>
-                    <div className="ml-4 flex items-center space-x-1">
-                        <button className="p-1 rounded hover:bg-muted"><svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 text-muted-foreground" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" /></svg></button>
-                        <button className="p-1 rounded hover:bg-muted"><svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 text-muted-foreground" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" /></svg></button>
-                    </div>
-                    <button className="ml-4 px-3 py-1 border border-border rounded-md text-sm font-medium text-foreground hover:bg-muted">Today</button>
-                    <div className="flex-grow"/>
-                     <div className="flex border border-border rounded-md text-sm text-foreground">
-                        <button className="px-3 py-1 bg-muted border-r border-border">Month</button>
-                        <button className="px-3 py-1 hover:bg-muted/50">See records</button>
-                    </div>
-                </div>
-                <div className="grid grid-cols-7 text-center font-medium text-muted-foreground text-sm border-b border-border">
-                    {daysOfWeek.map(day => <div key={day} className="py-2">{day}</div>)}
-                </div>
-                <div className="grid grid-cols-7 grid-rows-5 flex-1">
-                    {calendarDays.map((day, i) => {
-                        const events = mockEvents.filter(e => e.day === day && isCurrentMonth(day, i));
-                        const isToday = day === 9 && isCurrentMonth(day,i);
-                        return (
-                            <div key={i} className={`border-r border-b border-border p-2 text-sm ${isCurrentMonth(day, i) ? 'text-foreground' : 'text-muted-foreground/30'}`}>
-                                <div className={`flex justify-center items-center h-6 w-6 rounded-full ml-auto ${isToday ? 'bg-agrolog-blue text-white' : ''}`}>
-                                  {day}
-                                </div>
-                                <div className="mt-1 space-y-1 text-left">
-                                    {events.map(event => (
-                                        <div key={event.title} className={`${event.color} text-xs text-gray-800 rounded px-1 py-0.5 truncate flex items-center`}>
-                                            <span className="mr-1">{event.icon}</span> {event.title}
-                                        </div>
-                                    ))}
-                                    {day === 10 && isCurrentMonth(day, i) && <div className="text-purple-500 dark:text-purple-400 text-xs truncate font-medium">2 records</div>}
-                                </div>
-                            </div>
-                        );
-                    })}
-                </div>
-                 <div className="p-2 text-sm text-muted-foreground">
-                    5 records
-                </div>
-            </div>
+  const loadWeather = async (liveFlag: boolean) => {
+    setLoading(true);
+    setError(null);
+    try {
+      const results = await Promise.all(
+        CORRIDORS.map(async (corridor) => {
+          const res = await invokeMcpTool('agrolog-mcp', 'consultar_clima_corredor', {
+            regiao: corridor.key,
+            dias: 5,
+            allow_live: liveFlag,
+          });
+          const payload = (res.result || {}) as Record<string, any>;
+          const diasChuva =
+            typeof payload.dias_chuva_previstos === 'number'
+              ? payload.dias_chuva_previstos
+              : null;
+          const atrasoOlsDias =
+            diasChuva !== null ? Number(Math.max(0, 0.5 * diasChuva + 0.5).toFixed(2)) : null;
+          return {
+            ...corridor,
+            status: String(payload.status || 'desconhecido'),
+            source: payload.source ? String(payload.source) : undefined,
+            diasChuva,
+            precipitacaoMm:
+              typeof payload.precipitacao_total_mm === 'number'
+                ? payload.precipitacao_total_mm
+                : null,
+            atrasoOlsDias,
+            nota: payload.note ? String(payload.note) : undefined,
+          };
+        })
+      );
+      setItems(results);
+    } catch (err: any) {
+      setError(err?.message || 'Gateway offline ou indisponível para consulta de clima.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadWeather(false);
+  }, []);
+
+  return (
+    <div className="p-6 space-y-6 bg-background">
+      <header className="bg-card border border-border rounded-lg p-5 flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-foreground">Clima dos Corredores Portuários</h1>
+          <p className="text-sm text-muted-foreground mt-1">
+            Monitoramento real dos 5 portos exportadores via MCP (<code>consultar_clima_corredor</code>) com estimativa de atraso OLS (0,5 × dias de chuva + 0,5).
+          </p>
         </div>
-    );
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="inline-flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
+            <input
+              type="checkbox"
+              checked={allowLive}
+              onChange={(e) => setAllowLive(e.target.checked)}
+            />
+            Open-Meteo Live (5 dias)
+          </label>
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => loadWeather(allowLive)}
+            className="px-4 py-2 rounded-md bg-agrolog-green text-black text-xs font-semibold disabled:opacity-50"
+          >
+            {loading ? 'Consultando...' : 'Atualizar Previsão'}
+          </button>
+        </div>
+      </header>
+
+      {error && (
+        <div className="bg-yellow-500/10 border border-yellow-500/30 rounded-lg p-4 text-sm text-yellow-200">
+          {error}
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+        {items.map((item) => {
+          const isOk = item.status === 'ok';
+          const riskBadge =
+            item.diasChuva === null
+              ? 'bg-muted text-muted-foreground'
+              : item.diasChuva >= 3
+                ? 'bg-red-500/20 text-red-300'
+                : item.diasChuva >= 1
+                  ? 'bg-amber-500/20 text-amber-300'
+                  : 'bg-emerald-500/20 text-emerald-300';
+          return (
+            <div key={item.key} className="bg-card border border-border rounded-lg p-5 space-y-3">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h2 className="font-bold text-foreground">{item.nome}</h2>
+                  <p className="text-xs text-muted-foreground font-mono">
+                    {item.key} ({item.uf})
+                  </p>
+                </div>
+                <span className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${riskBadge}`}>
+                  {isOk ? 'Live OK' : item.status}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-2 text-xs">
+                <div className="p-2.5 rounded bg-muted/40 border border-border/60">
+                  <div className="text-muted-foreground">Dias chuva</div>
+                  <div className="text-base font-bold font-mono">
+                    {item.diasChuva !== null ? item.diasChuva : '—'}
+                  </div>
+                </div>
+                <div className="p-2.5 rounded bg-muted/40 border border-border/60">
+                  <div className="text-muted-foreground">Chuva (mm)</div>
+                  <div className="text-base font-bold font-mono">
+                    {item.precipitacaoMm !== null ? item.precipitacaoMm.toFixed(1) : '—'}
+                  </div>
+                </div>
+                <div className="p-2.5 rounded bg-muted/40 border border-border/60">
+                  <div className="text-muted-foreground">Atraso OLS</div>
+                  <div className="text-base font-bold font-mono">
+                    {item.atrasoOlsDias !== null ? `+${item.atrasoOlsDias}d` : '—'}
+                  </div>
+                </div>
+              </div>
+              <div className="text-[11px] text-muted-foreground">
+                Fonte: <span className="font-mono">{item.source || 'offline/fail-closed'}</span>
+                {item.nota ? ` — ${item.nota}` : ''}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
 };
 
 export default WeatherCalendar;

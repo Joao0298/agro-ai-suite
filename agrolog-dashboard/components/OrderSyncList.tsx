@@ -1,173 +1,246 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { getErpOrders, ingestErpOrder } from '../services/gatewayService';
 
-import React, { useState, useMemo } from 'react';
-
-type Order = {
-    number: string;
-    date: string;
-    customer: string;
-    value: string;
-    region: string;
-    crop: string;
-    status: 'Pending' | 'In Progress' | 'Completed' | 'Cancelled';
+type OrderRow = {
+  number: string;
+  date: string;
+  customer: string;
+  product: string;
+  quantityTon: number;
+  destino: string;
+  source: string;
+  status: string;
 };
 
-const mockOrders: Order[] = [
-    { number: 'ORD-20261107-004', date: '2026-11-06', customer: 'Grupo AgroSul', value: '$162,000.00', region: 'Bahia', crop: 'Café', status: 'Pending' },
-    { number: 'ORD-20261107-005', date: '2026-11-06', customer: 'Grupo AgroSul', value: '$162,000.00', region: 'Bahia', crop: 'Café', status: 'Pending' },
-    { number: 'ORD-20261105-002', date: '2026-11-04', customer: 'Cooperativa Verde Vale', value: '$89,000.00', region: 'Paraná', crop: 'Milho', status: 'In Progress' },
-    { number: 'ORD-20261101-001', date: '2026-10-31', customer: 'Fazenda Boa Vista', value: '$125,000.00', region: 'Mato Grosso', crop: 'Soja', status: 'Completed' },
-    { number: 'ORD-20261028-003', date: '2026-10-27', customer: 'Agropecuária Santa Luzia', value: '$54,000.00', region: 'Goiás', crop: 'Algodão', status: 'Completed' },
-    { number: 'ORD-20261105-003', date: '2025-11-04', customer: 'Cooperativa Verde Vale', value: '$89,000.00', region: 'Paraná', crop: 'Milho', status: 'Cancelled' },
-    { number: 'ORD-20261105-004', date: '2025-11-04', customer: 'Cooperativa Verde Vale', value: '$89,000.00', region: 'Paraná', crop: 'Milho', status: 'Completed' },
-    { number: 'ORD-20261101-002', date: '2025-10-31', customer: 'Fazenda Boa Vista', value: '$125,000.00', region: 'Mato Grosso', crop: 'Soja', status: 'Completed' },
+const demoOrders: OrderRow[] = [
+  {
+    number: 'ORD-DEMO-001',
+    date: '2026-12-28',
+    customer: 'Grupo AgroSul (demo)',
+    product: 'Soja em Grão',
+    quantityTon: 120,
+    destino: 'Paranaguá/PR',
+    source: 'demo_offline',
+    status: 'PENDING',
+  },
+  {
+    number: 'ORD-DEMO-002',
+    date: '2026-12-27',
+    customer: 'Cooperativa Verde Vale (demo)',
+    product: 'Milho',
+    quantityTon: 85,
+    destino: 'São Francisco do Sul/SC',
+    source: 'demo_offline',
+    status: 'RECEIVED',
+  },
 ];
 
 const getStatusClass = (status: string) => {
-    switch(status) {
-        case 'Pending': return 'bg-blue-500/10 text-blue-400';
-        case 'In Progress': return 'bg-indigo-500/10 text-indigo-400';
-        case 'Completed': return 'bg-green-500/10 text-green-400';
-        case 'Cancelled': return 'bg-red-500/10 text-red-400';
-        default: return 'bg-gray-500/10 text-gray-400';
-    }
-};
-
-const StatusFilter: React.FC<{
-    selectedStatus: string;
-    setSelectedStatus: (status: string) => void;
-}> = ({ selectedStatus, setSelectedStatus }) => {
-    const [isOpen, setIsOpen] = useState(false);
-    const statuses = ['All', 'Pending', 'In Progress', 'Completed', 'Cancelled'];
-
-    return (
-        <div className="relative">
-            <button onClick={() => setIsOpen(!isOpen)} className="bg-card border border-border px-3 py-1.5 rounded-md text-sm font-medium flex items-center text-foreground">
-                Order Status
-                <svg xmlns="http://www.w3.org/2000/svg" className={`h-4 w-4 ml-1 text-muted-foreground transition-transform ${isOpen ? 'rotate-180' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" /></svg>
-            </button>
-            {isOpen && (
-                <div className="absolute mt-1 w-40 bg-popover border-border rounded-md shadow-lg z-10">
-                    {statuses.map(status => (
-                        <a href="#" key={status} onClick={(e) => { e.preventDefault(); setSelectedStatus(status); setIsOpen(false); }}
-                           className={`block px-4 py-2 text-sm ${selectedStatus === status ? 'font-bold text-agrolog-blue' : 'text-popover-foreground'} hover:bg-accent`}>
-                           {status}
-                        </a>
-                    ))}
-                </div>
-            )}
-        </div>
-    );
-};
-
-
-const SortableHeader: React.FC<{
-    label: string;
-    columnKey: keyof Order;
-    sortConfig: { key: keyof Order | null, direction: 'ascending' | 'descending' };
-    requestSort: (key: keyof Order) => void;
-}> = ({ label, columnKey, sortConfig, requestSort }) => {
-    const isSorted = sortConfig.key === columnKey;
-    const icon = isSorted ? (sortConfig.direction === 'ascending' ? '▲' : '▼') : '';
-    return (
-        <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wider cursor-pointer" onClick={() => requestSort(columnKey)}>
-           <div className="flex items-center">
-             <span>{label}</span>
-             <span className="ml-1 text-primary">{icon}</span>
-           </div>
-        </th>
-    );
+  const s = status.toUpperCase();
+  if (s === 'PENDING' || s === 'RECEIVED') return 'bg-blue-500/10 text-blue-400';
+  if (s === 'IN PROGRESS' || s === 'PROCESSING') return 'bg-indigo-500/10 text-indigo-400';
+  if (s === 'COMPLETED' || s === 'SHIPPED') return 'bg-green-500/10 text-green-400';
+  if (s === 'CANCELLED') return 'bg-red-500/10 text-red-400';
+  return 'bg-muted text-muted-foreground';
 };
 
 const OrderSyncList: React.FC = () => {
-    const [orders] = useState(mockOrders);
-    const [statusFilter, setStatusFilter] = useState('All');
-    type SortKeys = keyof Order;
-    const [sortConfig, setSortConfig] = useState<{ key: SortKeys | null; direction: 'ascending' | 'descending' }>({ key: 'date', direction: 'descending' });
+  const [orders, setOrders] = useState<OrderRow[]>([]);
+  const [isLive, setIsLive] = useState<boolean>(false);
+  const [statusFilter, setStatusFilter] = useState<string>('ALL');
+  const [showForm, setShowForm] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState<boolean>(false);
 
-    const sortedAndFilteredOrders = useMemo(() => {
-        let filtered = statusFilter === 'All' ? [...orders] : orders.filter(o => o.status === statusFilter);
+  const [extId, setExtId] = useState<string>('ERP-2026-101');
+  const [customerName, setCustomerName] = useState<string>('Cooperativa Oeste PR');
+  const [productName, setProductName] = useState<string>('Soja Exportação');
+  const [quantityTon, setQuantityTon] = useState<number>(38);
+  const [destino, setDestino] = useState<string>('Paranaguá/PR');
+  const [sourceSystem, setSourceSystem] = useState<string>('totvs_webhook');
 
-        if (sortConfig.key) {
-            filtered.sort((a, b) => {
-                if (a[sortConfig.key!] < b[sortConfig.key!]) {
-                    return sortConfig.direction === 'ascending' ? -1 : 1;
-                }
-                if (a[sortConfig.key!] > b[sortConfig.key!]) {
-                    return sortConfig.direction === 'ascending' ? 1 : -1;
-                }
-                return 0;
-            });
-        }
-        return filtered;
-    }, [orders, statusFilter, sortConfig]);
-    
-    const requestSort = (key: SortKeys) => {
-        let direction: 'ascending' | 'descending' = 'ascending';
-        if (sortConfig.key === key && sortConfig.direction === 'ascending') {
-            direction = 'descending';
-        }
-        setSortConfig({ key, direction });
-    };
+  const loadOrders = async () => {
+    try {
+      const res = await getErpOrders();
+      const mapped: OrderRow[] = (res.orders || []).map((o: Record<string, any>) => ({
+        number: String(o.external_order_id || ''),
+        date: String(o.created_at || '').slice(0, 10),
+        customer: String(o.customer_name || ''),
+        product: String(o.product_name || ''),
+        quantityTon: Number(o.quantity_ton || 0),
+        destino: String(o.destino || '—'),
+        source: String(o.source_system || 'erp_webhook'),
+        status: String(o.status || 'RECEIVED').toUpperCase(),
+      }));
+      setOrders(mapped);
+      setIsLive(true);
+      setError(null);
+    } catch (err: any) {
+      setOrders(demoOrders);
+      setIsLive(false);
+      setError(err?.message || 'Gateway offline; exibindo pedidos de demonstração.');
+    }
+  };
 
-    return (
-        <div className="p-6 h-full flex flex-col bg-background">
-            <header className="pb-4">
-                <div className="flex items-center justify-between">
-                    <div>
-                        <h1 className="text-2xl font-bold text-foreground">Order Sync List</h1>
-                    </div>
-                    <button className="bg-foreground text-background font-semibold py-2 px-4 rounded-md hover:opacity-90 transition-colors">
-                        Add record
-                    </button>
-                </div>
-                <div className="mt-4 flex items-center space-x-2">
-                    <StatusFilter selectedStatus={statusFilter} setSelectedStatus={setStatusFilter} />
-                    <button className="bg-card border border-border px-3 py-1.5 rounded-md text-sm font-medium flex items-center text-foreground">
-                        Order Date
-                        <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 ml-1 text-muted-foreground" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" /></svg>
-                    </button>
-                    <div className="flex-grow"/>
-                    <button className="text-muted-foreground hover:text-foreground font-medium text-sm">Group</button>
-                    <button className="text-muted-foreground hover:text-foreground font-medium text-sm">Filter</button>
-                    <button className="text-muted-foreground hover:text-foreground font-medium text-sm">Sort</button>
-                    <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 text-muted-foreground" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" /></svg>
-                </div>
-            </header>
+  useEffect(() => {
+    loadOrders();
+  }, []);
 
-            <div className="flex-1 overflow-x-auto border border-border bg-card rounded-lg">
-                <table className="min-w-full divide-y divide-border">
-                    <thead className="bg-muted/50">
-                        <tr>
-                           <SortableHeader label="Order Number" columnKey="number" sortConfig={sortConfig} requestSort={requestSort} />
-                           <SortableHeader label="Order Date" columnKey="date" sortConfig={sortConfig} requestSort={requestSort} />
-                           <SortableHeader label="Customer Name" columnKey="customer" sortConfig={sortConfig} requestSort={requestSort} />
-                           <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wider">Order Value</th>
-                           <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wider">Delivery Region</th>
-                           <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wider">Crop Type</th>
-                        </tr>
-                    </thead>
-                    <tbody className="bg-card divide-y divide-border">
-                        {sortedAndFilteredOrders.map((order) => (
-                            <tr key={order.number} className="hover:bg-muted/50">
-                                <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-foreground">
-                                    <span className={`px-2 inline-flex text-xs leading-5 font-semibold rounded-full ${getStatusClass(order.status)}`}>{order.status}</span>
-                                    <span className="ml-2">{order.number}</span>
-                                </td>
-                                <td className="px-6 py-4 whitespace-nowrap text-sm text-muted-foreground">{new Date(order.date).toLocaleDateString()}</td>
-                                <td className="px-6 py-4 whitespace-nowrap text-sm text-muted-foreground">{order.customer}</td>
-                                <td className="px-6 py-4 whitespace-nowrap text-sm text-muted-foreground">{order.value}</td>
-                                <td className="px-6 py-4 whitespace-nowrap text-sm text-muted-foreground">{order.region}</td>
-                                <td className="px-6 py-4 whitespace-nowrap text-sm text-muted-foreground">{order.crop}</td>
-                            </tr>
-                        ))}
-                    </tbody>
-                </table>
-                 <div className="p-4 text-sm text-muted-foreground hover:text-foreground cursor-pointer">
-                    + Add record
-                </div>
-            </div>
+  const handleIngest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setError(null);
+    try {
+      await ingestErpOrder({
+        external_order_id: extId.trim(),
+        source_system: sourceSystem.trim() || 'erp_webhook',
+        customer_name: customerName.trim(),
+        product_name: productName.trim(),
+        quantity_ton: Number(quantityTon),
+        destino: destino.trim(),
+        status: 'RECEIVED',
+      });
+      setShowForm(false);
+      await loadOrders();
+    } catch (err: any) {
+      setError(err?.message || 'Falha ao gravar pedido ERP.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const filtered = useMemo(() => {
+    if (statusFilter === 'ALL') return orders;
+    return orders.filter((o) => o.status === statusFilter);
+  }, [orders, statusFilter]);
+
+  return (
+    <div className="p-6 space-y-5 bg-background">
+      <header className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-foreground">Pedidos ERP Sincronizados</h1>
+          <div className="flex flex-wrap items-center gap-2 mt-1">
+            <span
+              className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${
+                isLive ? 'bg-green-500/20 text-green-400' : 'bg-yellow-500/20 text-yellow-300'
+              }`}
+            >
+              {isLive ? `Live Gateway (${orders.length} pedidos)` : 'Modo Demonstração (Offline)'}
+            </span>
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="px-2.5 py-1 rounded border border-border bg-card text-xs"
+            >
+              <option value="ALL">Todos os status</option>
+              <option value="RECEIVED">RECEIVED</option>
+              <option value="PENDING">PENDING</option>
+              <option value="COMPLETED">COMPLETED</option>
+            </select>
+          </div>
         </div>
-    );
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={loadOrders}
+            className="px-3 py-2 rounded-md border border-border bg-card text-xs font-semibold hover:bg-muted"
+          >
+            Atualizar
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowForm((s) => !s)}
+            className="bg-agrolog-green text-black font-semibold py-2 px-4 rounded-md text-xs hover:opacity-90"
+          >
+            {showForm ? 'Fechar Formulário' : 'Novo Pedido ERP'}
+          </button>
+        </div>
+      </header>
+
+      {error && (
+        <div className="bg-yellow-500/10 border border-yellow-500/30 rounded-lg p-3 text-xs text-yellow-200">
+          {error}
+        </div>
+      )}
+
+      {showForm && (
+        <form onSubmit={handleIngest} className="bg-card border border-border rounded-lg p-5 grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+          <label className="space-y-1">
+            <span className="text-muted-foreground">ID Externo ERP</span>
+            <input required value={extId} onChange={(e) => setExtId(e.target.value)} className="w-full px-3 py-2 rounded border border-border bg-background font-mono" />
+          </label>
+          <label className="space-y-1">
+            <span className="text-muted-foreground">Cliente / Cooperativa</span>
+            <input required value={customerName} onChange={(e) => setCustomerName(e.target.value)} className="w-full px-3 py-2 rounded border border-border bg-background" />
+          </label>
+          <label className="space-y-1">
+            <span className="text-muted-foreground">Produto</span>
+            <input required value={productName} onChange={(e) => setProductName(e.target.value)} className="w-full px-3 py-2 rounded border border-border bg-background" />
+          </label>
+          <label className="space-y-1">
+            <span className="text-muted-foreground">Quantidade (t)</span>
+            <input required type="number" min="0.1" step="0.1" value={quantityTon} onChange={(e) => setQuantityTon(Number(e.target.value))} className="w-full px-3 py-2 rounded border border-border bg-background" />
+          </label>
+          <label className="space-y-1">
+            <span className="text-muted-foreground">Destino</span>
+            <input value={destino} onChange={(e) => setDestino(e.target.value)} className="w-full px-3 py-2 rounded border border-border bg-background" />
+          </label>
+          <label className="space-y-1">
+            <span className="text-muted-foreground">Sistema Origem</span>
+            <input value={sourceSystem} onChange={(e) => setSourceSystem(e.target.value)} className="w-full px-3 py-2 rounded border border-border bg-background font-mono" />
+          </label>
+          <div className="md:col-span-3 flex justify-end">
+            <button type="submit" disabled={saving} className="px-4 py-2 rounded bg-agrolog-blue text-white font-semibold disabled:opacity-50">
+              {saving ? 'Gravando...' : 'Ingerir Pedido no Gateway'}
+            </button>
+          </div>
+        </form>
+      )}
+
+      <div className="bg-card border border-border rounded-lg overflow-x-auto">
+        <table className="min-w-full divide-y divide-border text-sm">
+          <thead className="bg-muted/40 text-xs uppercase text-muted-foreground">
+            <tr>
+              <th className="px-4 py-3 text-left">ID Pedido</th>
+              <th className="px-4 py-3 text-left">Data</th>
+              <th className="px-4 py-3 text-left">Cliente</th>
+              <th className="px-4 py-3 text-left">Produto</th>
+              <th className="px-4 py-3 text-right">Volume (t)</th>
+              <th className="px-4 py-3 text-left">Destino</th>
+              <th className="px-4 py-3 text-left">Origem</th>
+              <th className="px-4 py-3 text-left">Status</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border">
+            {filtered.length === 0 ? (
+              <tr>
+                <td colSpan={8} className="px-4 py-8 text-center text-muted-foreground text-xs">
+                  Nenhum pedido ERP ingerido para este tenant ainda. Clique em <strong>Novo Pedido ERP</strong> para testar.
+                </td>
+              </tr>
+            ) : (
+              filtered.map((o) => (
+                <tr key={o.number} className="hover:bg-muted/20">
+                  <td className="px-4 py-3 font-mono font-semibold text-xs">{o.number}</td>
+                  <td className="px-4 py-3 text-xs text-muted-foreground">{o.date}</td>
+                  <td className="px-4 py-3">{o.customer}</td>
+                  <td className="px-4 py-3">{o.product}</td>
+                  <td className="px-4 py-3 text-right font-mono">{o.quantityTon.toFixed(1)}</td>
+                  <td className="px-4 py-3">{o.destino}</td>
+                  <td className="px-4 py-3 text-xs font-mono text-muted-foreground">{o.source}</td>
+                  <td className="px-4 py-3">
+                    <span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${getStatusClass(o.status)}`}>
+                      {o.status}
+                    </span>
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
 };
 
 export default OrderSyncList;

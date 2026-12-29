@@ -270,7 +270,7 @@ def test_observability_request_id_ready_and_prometheus_metrics(tmp_path: Path) -
     h1 = client.get("/health")
     assert h1.status_code == 200
     assert h1.headers.get("X-Request-ID")
-    assert h1.json()["version"] == "3.1.0"
+    assert h1.json()["version"] == "3.2.0"
     assert h1.json()["storage_backend"] == "sqlite"
 
     h2 = client.get("/health", headers={"X-Request-ID": "trace-abc-123"})

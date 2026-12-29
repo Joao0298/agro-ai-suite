@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { OrderData, RoutePrediction, ActiveView } from '../types';
 import { predictOptimalRoute } from '../services/geminiService';
+import { VrpSolveResult, getApprovals, solveVrpDeterministic } from '../services/gatewayService';
 import DocumentProcessor from './DocumentProcessor';
 
 const RouteResult: React.FC<{ data: RoutePrediction }> = ({ data }) => (
@@ -50,12 +51,21 @@ const WorkflowStep: React.FC<{ step: number; title: string; children: React.Reac
 const AIAgentHub: React.FC<{setActiveView: (view: ActiveView) => void;}> = ({ setActiveView }) => {
     const [orders, setOrders] = useState<OrderData[]>([]);
     const [routePrediction, setRoutePrediction] = useState<RoutePrediction | null>(null);
+    const [vrpResult, setVrpResult] = useState<VrpSolveResult | null>(null);
+    const [pendingCount, setPendingCount] = useState<number | null>(null);
     const [isLoading, setIsLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
+
+    useEffect(() => {
+        getApprovals('PENDING')
+            .then((res) => setPendingCount((res.approvals || []).length))
+            .catch(() => setPendingCount(null));
+    }, []);
 
     const handleDataExtracted = (data: OrderData) => {
         setOrders(prev => [data, ...prev]); // Add new order to the top
         setRoutePrediction(null); // Reset route prediction when new data comes in
+        setVrpResult(null);
     };
 
     const handleOptimizeRoute = async () => {
@@ -68,16 +78,48 @@ const AIAgentHub: React.FC<{setActiveView: (view: ActiveView) => void;}> = ({ se
         try {
             const result = await predictOptimalRoute(orders);
             setRoutePrediction(result);
-        } catch (err: any)
-        {
+        } catch (err: any) {
             setError(err.message || "Failed to generate route.");
+        } finally {
+            setIsLoading(false);
+        }
+    };
+
+    const handleSolveVrp2Opt = async () => {
+        setIsLoading(true);
+        setError(null);
+        try {
+            const stops = orders.length > 0
+                ? orders.map((o, idx) => ({
+                    id: o.reference_number || `ORD-${idx + 1}`,
+                    name: o.delivery_city || `Parada ${idx + 1}`,
+                    lat: -24.7136 + (idx + 1) * 0.12 * (idx % 2 === 0 ? 1 : -1),
+                    lon: -53.7431 + (idx + 1) * 0.1,
+                    demand_ton: Math.min(35, Math.max(1, Number(o.product_quantity || 15))),
+                }))
+                : [
+                    { id: 'PED-01', name: 'Cascavel/PR', lat: -24.9578, lon: -53.4595, demand_ton: 18 },
+                    { id: 'PED-02', name: 'Marechal C. Rondon/PR', lat: -24.5561, lon: -54.0569, demand_ton: 16 },
+                    { id: 'PED-03', name: 'Palotina/PR', lat: -24.2839, lon: -53.8406, demand_ton: 14 },
+                ];
+            const res = await solveVrpDeterministic({
+                depot: { id: 'TOLEDO', name: 'Toledo/PR', lat: -24.7136, lon: -53.7431 },
+                stops,
+                vehicle_capacity_ton: 37,
+                clima: 'bom',
+                eixos: 9,
+                explain_with_ai: true,
+            });
+            setVrpResult(res);
+        } catch (err: any) {
+            setError(err?.message || 'Falha ao resolver VRP determinístico.');
         } finally {
             setIsLoading(false);
         }
     };
     
     const isStep1Complete = orders.length > 0;
-    const isStep2Complete = routePrediction !== null;
+    const isStep2Complete = routePrediction !== null || vrpResult !== null;
 
     return (
         <div className="p-6 space-y-8">
@@ -92,16 +134,24 @@ const AIAgentHub: React.FC<{setActiveView: (view: ActiveView) => void;}> = ({ se
                         <p className="text-muted-foreground mt-1">Overseeing all AI agent operations to ensure a seamless workflow.</p>
                     </div>
                 </div>
-                {/* Human Review Queue */}
-                <div className="mt-4 bg-yellow-500/10 border border-yellow-500/30 p-4 rounded-lg">
+                {/* Human Review Queue (Live Gateway) */}
+                <div className={`mt-4 border p-4 rounded-lg ${pendingCount && pendingCount > 0 ? 'bg-yellow-500/10 border-yellow-500/30' : 'bg-emerald-500/10 border-emerald-500/30'}`}>
                     <div className="flex">
-                        <svg xmlns="http://www.w3.org/2000/svg" className="h-6 w-6 text-yellow-400 mr-3 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                        <svg xmlns="http://www.w3.org/2000/svg" className={`h-6 w-6 mr-3 flex-shrink-0 ${pendingCount && pendingCount > 0 ? 'text-yellow-400' : 'text-emerald-400'}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                             <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
                         </svg>
                         <div>
-                            <h3 className="font-semibold text-yellow-200">Human Review Queue (1)</h3>
-                            <p className="text-sm text-yellow-300 mt-1">An AI agent has flagged an event. Reason: Confidence score is 45% (below threshold). Handwritten note has unclear quantity '5 or 50?'.</p>
-                            <button onClick={() => setActiveView('AI Feedback Kanban')} className="text-agrolog-blue font-semibold mt-2 text-sm">Review in Feedback Board &rarr;</button>
+                            <h3 className={`font-semibold ${pendingCount && pendingCount > 0 ? 'text-yellow-200' : 'text-emerald-200'}`}>
+                                Fila HumanGate ({pendingCount === null ? 'Gateway offline' : pendingCount})
+                            </h3>
+                            <p className="text-sm text-muted-foreground mt-1">
+                                {pendingCount === null
+                                    ? 'Não foi possível consultar o Gateway para verificar aprovações pendentes.'
+                                    : pendingCount > 0
+                                        ? `Existem ${pendingCount} ação(ões) sensíveis aguardando aprovação humana.`
+                                        : 'Fila limpa — nenhuma aprovação pendente neste tenant.'}
+                            </p>
+                            <button onClick={() => setActiveView('AI Feedback Kanban')} className="text-agrolog-blue font-semibold mt-2 text-sm">Abrir Kanban HumanGate &rarr;</button>
                         </div>
                     </div>
                 </div>
@@ -120,8 +170,8 @@ const AIAgentHub: React.FC<{setActiveView: (view: ActiveView) => void;}> = ({ se
                 {/* Step 2: Optimization */}
                 <WorkflowStep step={2} title="Agent 2: Optimization & Planning" isComplete={isStep2Complete}>
                     <div className="bg-card border border-border rounded-lg p-6">
-                         <div className={`transition-opacity duration-500 ${isStep1Complete ? 'opacity-100' : 'opacity-50'}`}>
-                            <p className="text-sm text-muted-foreground mb-4">The Optimizer Agent calculates the most efficient delivery route based on queued orders, vehicle capacity, and real-time constraints.</p>
+                         <div className={`transition-opacity duration-500 ${isStep1Complete ? 'opacity-100' : 'opacity-100'}`}>
+                            <p className="text-sm text-muted-foreground mb-4">Otimize os pedidos extraídos via IA ou execute o solver determinístico CVRPTW (2-opt + piso ANTT).</p>
                              <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-start">
                                 <div>
                                     <h4 className="font-semibold text-foreground mb-2">Order Queue ({orders.length})</h4>
@@ -133,17 +183,30 @@ const AIAgentHub: React.FC<{setActiveView: (view: ActiveView) => void;}> = ({ se
                                             </div>
                                     )) : <div className="flex items-center justify-center h-full"><p className="text-sm text-muted-foreground">Waiting for documents...</p></div>}
                                     </div>
-                                    <button onClick={handleOptimizeRoute} disabled={orders.length === 0 || isLoading} className="mt-4 w-full bg-agrolog-blue hover:opacity-90 text-white font-bold py-2.5 px-4 rounded-md transition duration-300 disabled:bg-gray-400 disabled:cursor-not-allowed">
-                                        {isLoading ? 'Optimizing...' : 'Plan Route'}
-                                    </button>
+                                    <div className="mt-4 flex flex-col gap-2">
+                                        <button onClick={handleOptimizeRoute} disabled={orders.length === 0 || isLoading} className="w-full bg-agrolog-blue hover:opacity-90 text-white font-bold py-2.5 px-4 rounded-md transition duration-300 disabled:bg-gray-400 disabled:cursor-not-allowed">
+                                            {isLoading ? 'Otimizando...' : 'Planejar Rota (IA Backend)'}
+                                        </button>
+                                        <button type="button" onClick={handleSolveVrp2Opt} disabled={isLoading} className="w-full bg-agrolog-green hover:opacity-90 text-black font-bold py-2.5 px-4 rounded-md transition duration-300 disabled:opacity-50">
+                                            Resolver VRP Determinístico (2-opt)
+                                        </button>
+                                    </div>
                                 </div>
-                                <div className="min-h-[150px]">
+                                <div className="min-h-[150px] space-y-3">
                                     <h4 className="font-semibold text-foreground mb-2">Result</h4>
                                     {error && <div className="bg-red-500/10 text-red-400 p-3 rounded-md text-sm">{error}</div>}
                                     {routePrediction && <RouteResult data={routePrediction} />}
-                                    {!routePrediction && !error && (
-                                        <div className="flex items-center justify-center h-full bg-muted/50 border-2 border-dashed border-border rounded-md">
-                                            <p className="text-muted-foreground text-sm">Route will appear here</p>
+                                    {vrpResult && (
+                                        <div className="p-3 rounded-md border border-emerald-500/30 bg-emerald-500/10 text-xs space-y-1.5">
+                                            <div className="font-bold text-emerald-300">VRP 2-opt Determinístico ({vrpResult.vehicles_used} veículo(s))</div>
+                                            <div>Distância: <strong>{vrpResult.optimized_distance_km} km</strong> (baseline {vrpResult.baseline_distance_km} km — economia {vrpResult.savings_percentage}%)</div>
+                                            <div>Piso ANTT total: <strong>R$ {vrpResult.antt_floor_total_brl.toFixed(2)}</strong></div>
+                                            {vrpResult.explanation && <p className="text-muted-foreground">{vrpResult.explanation}</p>}
+                                        </div>
+                                    )}
+                                    {!routePrediction && !vrpResult && !error && (
+                                        <div className="flex items-center justify-center h-full bg-muted/50 border-2 border-dashed border-border rounded-md p-6">
+                                            <p className="text-muted-foreground text-sm">A rota calculada aparecerá aqui</p>
                                         </div>
                                     )}
                                 </div>

@@ -18,12 +18,12 @@ const ViewFallback: React.FC = () => (
 );
 
 const AppContent: React.FC = () => {
-  const [activeView, setActiveView] = useState<ActiveView>('AI Agent Hub');
+  const [activeView, setActiveView] = useState<ActiveView>('Overview');
 
   const renderContent = () => {
     switch (activeView) {
       case 'Overview':
-        return <Dashboard />;
+        return <Dashboard setActiveView={setActiveView} />;
       case 'Operations': // Default operations view
       case 'Fleet Timeline':
         return <FleetTimeline />;

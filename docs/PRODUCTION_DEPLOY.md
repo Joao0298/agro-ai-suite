@@ -1,6 +1,6 @@
-# Guia de Deploy em Produção — AgroLog OS v3.1
+# Guia de Deploy em Produção — AgroLog OS v3.2
 
-Este guia cobre a operação multi-tenant, multi-instância e multi-usuário do AgroLog OS com **PostgreSQL 16+ / Supabase**, autenticação **JWT/OAuth2**, **rate limiting**, **roteamento WhatsApp** e observabilidade **Prometheus**.
+Este guia cobre a operação multi-tenant, multi-instância e multi-usuário do AgroLog OS com **PostgreSQL 16+ / Supabase**, autenticação **JWT/OAuth2**, **rate limiting**, **roteamento WhatsApp**, **alertas outbound (anti-SSRF + HMAC)** e observabilidade **Prometheus**.
 
 ## 1. Docker Compose com PostgreSQL (Auto-hospedado)
 
@@ -50,7 +50,11 @@ Configure as variáveis opcionais:
 | `GET /ready` | Público (isento de rate limit) | Readiness probe validando conectividade do banco (`200` ou `503`). |
 | `GET /metrics` | `X-Metrics-Token` ou RBAC (isento de rate limit) | Scraping Prometheus (`text/plain; version=0.0.4`). |
 | `GET /api/v1/auth/me` | API Key ou JWT | Retorna `actor_id`, `role`, `tenant_id`, `authenticated` e `auth_method`. |
-| `GET /api/v1/status` | API Key ou JWT | Telemetria interna isolada por tenant (skills, sandbox, dossiês, blocos do ledger, aprendizado). |
+| `GET /api/v1/status` | API Key ou JWT | Telemetria interna isolada por tenant (skills, sandbox, dossiês, blocos do ledger, alertas, aprendizado). |
+| `GET /api/v1/alerts` | API Key ou JWT | Histórico recente de alertas outbound do tenant. |
+| `POST /api/v1/alerts/test` | `approver` ou `admin` | Dispara alerta de teste para validação do webhook configurado. |
+
+Alertas outbound (`AGROLOG_ALERT_WEBHOOK_URL` + `AGROLOG_ALERT_WEBHOOK_SECRET`) exigem **HTTPS** em produção, bloqueiam IPs privados/loopback/metadata (**anti-SSRF**) e enviam assinatura `X-AgroLog-Signature-256` (HMAC-SHA256).
 
 Todas as respostas incluem `X-Request-ID`, correlacionado aos logs JSON estruturados (`agrolog.gateway`), nos quais chaves sensíveis (`api_key`, `token`, `authorization`, `secret`, `password`, `database_url`) são automaticamente redigidas. Quando `AGROLOG_RATE_LIMIT_RPM > 0`, respostas também incluem `X-RateLimit-Remaining` e retornam `429` com `Retry-After` ao exceder a janela.
 

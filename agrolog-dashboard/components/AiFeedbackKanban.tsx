@@ -1,176 +1,228 @@
-
-import React from 'react';
-import { KanbanData, KanbanCategory, AiKanbanDecision } from '../types';
-
-const mockKanbanData: KanbanData = [
-  {
-    id: 'Routing',
-    title: 'Routing',
-    color: 'bg-blue-500/10',
-    textColor: 'text-blue-400',
-    decisions: [
-      {
-        decision_id: 'DEC-RT-001', modelVersion: 'v3.0.1', timestamp: '2026-11-08',
-        summary: 'Dynamic route re-optimization triggered due to unexpected road closure near Sorriso, rerouting three trucks to alternate highways.',
-        confidenceScore: 0.93, feedbackNotes: 'Driver feedback: Route change saved 45 minutes, but encountered minor delays at detour.',
-        qualityAssessment: 'High confidence; decision validated by reduced delivery times.', category: 'Dynamic Routing',
-        orderValue: [125000, 125000], harvestedQuantity: 1851, weatherCondition: 'Real-Time', fleetSpeed: [62, 62], decisionAge: 1,
-      },
-    ],
-  },
-  {
-    id: 'Yield Prediction',
-    title: 'Yield Prediction',
-    color: 'bg-cyan-500/10',
-    textColor: 'text-cyan-400',
-    decisions: [
-      {
-        decision_id: 'DEC-YP-001', modelVersion: 'v3.0.1', timestamp: '2026-11-07',
-        summary: 'AI predicted 4,200 tons soybean yield for Lucas do Rio Verde region, based on recent rainfall and NDVI satellite data.',
-        confidenceScore: 0.88, feedbackNotes: 'Agronomist feedback: Prediction closely matched manual sampling results.',
-        qualityAssessment: 'Accurate prediction; within 3% of actual yield.', category: 'Yield Forecast',
-        orderValue: [89000, 89000, 89000], harvestedQuantity: 970, weatherCondition: 'Historical', fleetSpeed: [54], decisionAge: 2,
-      },
-    ],
-  },
-  {
-    id: 'Weather Forecast',
-    title: 'Weather Forecast',
-    color: 'bg-emerald-500/10',
-    textColor: 'text-emerald-400',
-    decisions: [
-      {
-        decision_id: 'DEC-WF-001', modelVersion: 'v2.9.5', timestamp: '2026-11-06',
-        summary: 'Forecasted heavy rainfall in Primavera do Leste, recommended delaying harvest operations by 24 hours.',
-        confidenceScore: 0.81, feedbackNotes: 'Operations feedback: Rainfall occurred as forecasted, harvest delay avoided equipment damage.',
-        qualityAssessment: 'Forecast accuracy confirmed; operational risk mitigated.', category: 'Weather Advisory',
-        orderValue: [54000], harvestedQuantity: 540, weatherCondition: 'AI Forecast', fleetSpeed: [0,0], decisionAge: 3,
-      },
-    ],
-  },
-  {
-    id: 'Resource Allocation',
-    title: 'Resource Allocation',
-    color: 'bg-green-500/10',
-    textColor: 'text-green-400',
-    decisions: [
-      {
-        decision_id: 'DEC-RA-001', modelVersion: 'v3.0.1', timestamp: '2026-11-08',
-        summary: 'AI allocated two additional trucks to meet surge in corn delivery orders after ERP import.',
-        confidenceScore: 0.91, feedbackNotes: 'Logistics manager: Allocation prevented delivery backlog.',
-        qualityAssessment: 'Resource allocation optimized, no delays reported.', category: 'Logistics Optimization',
-        orderValue: [], harvestedQuantity: 780, weatherCondition: 'Historical', fleetSpeed: [70], decisionAge: 1,
-      },
-    ],
-  },
-  {
-    id: 'Feedback Loop',
-    title: 'Feedback Loop',
-    color: 'bg-yellow-500/10',
-    textColor: 'text-yellow-400',
-    decisions: [
-      {
-        decision_id: 'DEC-FL-001', modelVersion: 'v3.0.0', timestamp: '2026-11-05',
-        summary: 'Integrated driver and agronomist feedback to refine AI route selection for fertilizer deliveries in Mato Grosso.',
-        confidenceScore: 0.79, feedbackNotes: 'Feedback: Suggested more weight on real-time traffic data for next model iteration.',
-        qualityAssessment: 'Model improvement opportunity identified; feedback loop active.', category: 'Model Refinement',
-        orderValue: [162000, 162000], harvestedQuantity: 2101, weatherCondition: 'Real-Time', fleetSpeed: [48, 48], decisionAge: 4,
-      },
-    ],
-  },
-];
-
-
-const KanbanCard: React.FC<{ card: AiKanbanDecision }> = ({ card }) => {
-    const cardFields = [
-        { label: 'Confidence Score', value: card.confidenceScore.toFixed(2) },
-        { label: 'Feedback Notes', value: card.feedbackNotes },
-        { label: 'AI Decision Quality Assessment', value: card.qualityAssessment },
-        { label: 'Decision Category (AI)', value: card.category, isBold: true },
-        { label: 'Order Value (from Related Order)', value: card.orderValue.length > 0 ? card.orderValue.join(', ') : 'N/A' },
-        { label: 'Harvested Quantity (tons) (from Related Crop Yield)', value: card.harvestedQuantity },
-        { label: 'Weather Condition (from Related Weather Rec...)', value: card.weatherCondition },
-        { label: 'Fleet Speed (from Related Fleet Telemetry)', value: card.fleetSpeed.join(', ') },
-        { label: 'Decision Age (days)', value: card.decisionAge },
-    ];
-
-    return (
-        <div className="bg-card border border-border rounded-lg p-4 space-y-3 text-sm">
-             <div className="flex justify-between items-center text-xs text-muted-foreground">
-                <span className="font-mono">{card.decision_id}</span>
-                <span className="font-mono bg-muted px-2 py-0.5 rounded-full">{card.modelVersion}</span>
-            </div>
-            <p className="text-foreground">{card.summary}</p>
-            {cardFields.map(field => (
-                <div key={field.label}>
-                    <p className="text-xs text-muted-foreground">{field.label}</p>
-                    <p className={`text-foreground ${field.isBold ? 'font-semibold' : ''}`}>{field.value}</p>
-                </div>
-            ))}
-        </div>
-    );
-};
-
-const KanbanColumn: React.FC<{ category: KanbanCategory }> = ({ category }) => (
-    <div className="flex-shrink-0 w-80 bg-background/50 rounded-lg p-2 border border-border">
-        <div className="flex justify-between items-center mb-2 px-2">
-            <span className={`px-2 py-0.5 text-sm font-medium rounded-full ${category.color} ${category.textColor}`}>
-                {category.title}
-            </span>
-            <span className="text-sm font-semibold text-muted-foreground">{category.decisions.length}</span>
-        </div>
-        <div className="space-y-3 h-full overflow-y-auto">
-            {category.decisions.map(card => <KanbanCard key={card.decision_id} card={card} />)}
-        </div>
-        <button className="w-full mt-2 text-muted-foreground hover:bg-muted p-2 rounded-md transition-colors text-sm flex items-center justify-center">
-            <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 mr-1" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" /></svg>
-            Add record
-        </button>
-    </div>
-);
-
+import React, { useEffect, useState } from 'react';
+import {
+  ApprovalRecord,
+  LearningInsights,
+  decideApproval,
+  getApprovals,
+  getLearningInsights,
+  submitLearningFeedback,
+} from '../services/gatewayService';
 
 const AiFeedbackKanban: React.FC = () => {
-    return (
-      <div className="p-6 h-full flex flex-col">
-        <header className="pb-4">
-            <div className="flex items-center justify-between">
-                <div>
-                    <h1 className="text-2xl font-bold text-foreground">AI Feedback Kanban</h1>
-                    <p className="text-muted-foreground mt-1">
-                        Review and validate logs of AI-driven decisions, monitor feedback loops, and assess performance... <a href="#" className="text-agrolog-blue font-medium">More</a>
-                    </p>
-                </div>
-                <button className="bg-foreground text-background font-semibold py-2 px-4 rounded-md hover:opacity-90 transition-colors">
-                    Add record
-                </button>
-            </div>
-            <div className="mt-4 flex items-center space-x-2">
-                <button className="bg-card border border-border px-3 py-1.5 rounded-md text-sm font-medium flex items-center text-foreground">
-                    Decision Type
-                    <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 ml-1 text-muted-foreground" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" /></svg>
-                </button>
-                 <button className="bg-card border border-border px-3 py-1.5 rounded-md text-sm font-medium flex items-center text-foreground">
-                    Decision Date
-                    <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 ml-1 text-muted-foreground" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" /></svg>
-                </button>
-                <div className="flex-grow"/>
-                <button className="text-muted-foreground hover:text-foreground font-medium text-sm">Filter</button>
-                <button className="text-muted-foreground hover:text-foreground font-medium text-sm flex items-center">
-                    Sort 
-                    <span className="ml-1 bg-muted text-muted-foreground text-xs font-bold rounded-full h-5 w-5 flex items-center justify-center">2</span>
-                </button>
-                <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 text-muted-foreground" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" /></svg>
-            </div>
-        </header>
+  const [approvals, setApprovals] = useState<ApprovalRecord[]>([]);
+  const [insights, setInsights] = useState<LearningInsights | null>(null);
+  const [isLive, setIsLive] = useState<boolean>(false);
+  const [decider, setDecider] = useState<string>('gestor.agrolog');
+  const [feedbackNote, setFeedbackNote] = useState<string>('');
+  const [feedbackSkill, setFeedbackSkill] = useState<string>('agro-contrato-romaneio');
+  const [message, setMessage] = useState<string | null>(null);
+  const [busy, setBusy] = useState<boolean>(false);
 
-        <div className="flex-1 overflow-x-auto pb-4">
-          <div className="flex space-x-4 h-full">
-            {mockKanbanData.map(category => <KanbanColumn key={category.id} category={category} />)}
+  const loadData = async () => {
+    try {
+      const [aprRes, insRes] = await Promise.all([getApprovals(), getLearningInsights()]);
+      setApprovals((aprRes.approvals || []).slice().reverse());
+      setInsights(insRes);
+      setIsLive(true);
+    } catch (err: any) {
+      setIsLive(false);
+      setMessage(err?.message || 'Gateway offline; fila HumanGate indisponível.');
+    }
+  };
+
+  useEffect(() => {
+    loadData();
+  }, []);
+
+  const handleDecision = async (id: string, action: 'approve' | 'reject') => {
+    setBusy(true);
+    setMessage(null);
+    try {
+      await decideApproval(id, action, decider.trim() || 'gestor.agrolog', `Decidido no Kanban (${action})`);
+      setMessage(`Aprovação ${id} marcada como ${action === 'approve' ? 'APPROVED' : 'REJECTED'}.`);
+      await loadData();
+    } catch (err: any) {
+      setMessage(`Erro ao decidir ${id}: ${err?.message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleFeedback = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!feedbackNote.trim()) return;
+    setBusy(true);
+    setMessage(null);
+    try {
+      await submitLearningFeedback({
+        skill: feedbackSkill,
+        outcome: 'FEEDBACK',
+        feedback_note: feedbackNote.trim(),
+        alert_tags: [],
+      });
+      setFeedbackNote('');
+      setMessage('Feedback registrado no ContinuousLearningEngine.');
+      await loadData();
+    } catch (err: any) {
+      setMessage(`Erro ao enviar feedback: ${err?.message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const columns: { id: ApprovalRecord['status']; title: string; badgeClass: string }[] = [
+    { id: 'PENDING', title: 'Pendente (HumanGate)', badgeClass: 'bg-amber-500/20 text-amber-300' },
+    { id: 'APPROVED', title: 'Aprovado', badgeClass: 'bg-green-500/20 text-green-300' },
+    { id: 'REJECTED', title: 'Rejeitado', badgeClass: 'bg-red-500/20 text-red-300' },
+  ];
+
+  return (
+    <div className="p-6 space-y-6 bg-background">
+      <header className="bg-card border border-border rounded-lg p-5 flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-foreground">Kanban HumanGate &amp; Aprendizado</h1>
+          <p className="text-sm text-muted-foreground mt-1">
+            Aprovação humana real isolada por tenant e retroalimentação direta para o motor de aprendizado contínuo.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span
+            className={`px-3 py-1 rounded-full font-semibold ${
+              isLive ? 'bg-green-500/20 text-green-400' : 'bg-yellow-500/20 text-yellow-300'
+            }`}
+          >
+            {isLive ? `Live Gateway (${approvals.length} registros)` : 'Gateway Offline'}
+          </span>
+          <input
+            value={decider}
+            onChange={(e) => setDecider(e.target.value)}
+            placeholder="Decisor"
+            className="px-2.5 py-1.5 rounded border border-border bg-background w-40"
+          />
+          <button
+            type="button"
+            onClick={loadData}
+            className="px-3 py-1.5 rounded border border-border bg-muted font-semibold hover:opacity-90"
+          >
+            Atualizar
+          </button>
+        </div>
+      </header>
+
+      {message && (
+        <div className="bg-muted/50 border border-border rounded-lg px-4 py-2.5 text-xs text-foreground">
+          {message}
+        </div>
+      )}
+
+      {/* Kanban Columns */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+        {columns.map((col) => {
+          const items = approvals.filter((a) => a.status === col.id);
+          return (
+            <div key={col.id} className="bg-card border border-border rounded-lg p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <span className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${col.badgeClass}`}>
+                  {col.title}
+                </span>
+                <span className="text-xs font-mono text-muted-foreground">{items.length}</span>
+              </div>
+              <div className="space-y-2.5 max-h-[420px] overflow-y-auto">
+                {items.length === 0 ? (
+                  <p className="text-xs text-muted-foreground p-3 border border-dashed border-border rounded">
+                    Nenhum item nesta coluna.
+                  </p>
+                ) : (
+                  items.map((item) => (
+                    <div key={item.approval_id} className="p-3 rounded-lg border border-border bg-muted/30 space-y-2 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono font-bold text-foreground">{item.approval_id}</span>
+                        <span className="text-[11px] text-muted-foreground">{item.mcp_server}</span>
+                      </div>
+                      <div className="font-semibold text-foreground">{item.skill}</div>
+                      <div className="text-muted-foreground">
+                        Solicitante: {item.requested_by || 'n/a'}
+                        {item.decided_by ? ` • Decisor: ${item.decided_by}` : ''}
+                      </div>
+                      {col.id === 'PENDING' && (
+                        <div className="flex gap-2 pt-1">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleDecision(item.approval_id, 'approve')}
+                            className="px-3 py-1 rounded bg-agrolog-green text-black font-semibold disabled:opacity-50"
+                          >
+                            Aprovar
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleDecision(item.approval_id, 'reject')}
+                            className="px-3 py-1 rounded border border-red-500/40 text-red-400 font-semibold disabled:opacity-50"
+                          >
+                            Rejeitar
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Feedback & Continuous Learning */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <form onSubmit={handleFeedback} className="bg-card border border-border rounded-lg p-5 space-y-3 text-xs">
+          <h3 className="text-sm font-bold text-foreground">Registrar Feedback de Aprendizado Contínuo</h3>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <select
+              value={feedbackSkill}
+              onChange={(e) => setFeedbackSkill(e.target.value)}
+              className="px-3 py-2 rounded border border-border bg-background"
+            >
+              <option value="agro-contrato-romaneio">agro-contrato-romaneio</option>
+              <option value="agro-ingest-romaneio">agro-ingest-romaneio</option>
+              <option value="agro-despacho-vrp">agro-despacho-vrp</option>
+              <option value="agro-auditoria-eudr">agro-auditoria-eudr</option>
+              <option value="agro-paridade-fob">agro-paridade-fob</option>
+            </select>
+            <button
+              type="submit"
+              disabled={!isLive || busy || !feedbackNote.trim()}
+              className="px-4 py-2 rounded bg-agrolog-blue text-white font-semibold disabled:opacity-50"
+            >
+              Enviar Feedback
+            </button>
           </div>
+          <textarea
+            value={feedbackNote}
+            onChange={(e) => setFeedbackNote(e.target.value)}
+            rows={3}
+            placeholder="Descreva o ajuste operacional, divergência de balança ou recomendação para o motor de aprendizado..."
+            className="w-full px-3 py-2 rounded border border-border bg-background"
+          />
+        </form>
+
+        <div className="bg-card border border-border rounded-lg p-5 space-y-2 text-xs">
+          <h3 className="text-sm font-bold text-foreground">
+            Recomendações Ativas ({insights ? `${insights.total_events} eventos` : 'offline'})
+          </h3>
+          {insights && insights.recommendations.length > 0 ? (
+            <ul className="list-disc pl-5 space-y-1 text-muted-foreground">
+              {insights.recommendations.map((rec, idx) => (
+                <li key={idx}>{rec}</li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-muted-foreground">Conecte ao Gateway para visualizar insights acumulados.</p>
+          )}
         </div>
       </div>
-    );
+    </div>
+  );
 };
 
 export default AiFeedbackKanban;

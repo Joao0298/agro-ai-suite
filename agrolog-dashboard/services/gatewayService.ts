@@ -78,11 +78,27 @@ export interface GatewayStatus {
   jwt_configured?: boolean;
   ai_configured: boolean;
   whatsapp_webhook_hmac?: boolean;
+  alert_webhook_configured?: boolean;
+  alerts_recorded?: number;
   skills_loaded: number;
   sandbox_files: number;
   ledger_blocks: number;
   dossiers_stored: number;
   learning_events: number;
+}
+
+export interface AlertRecord {
+  alert_id: string;
+  timestamp_utc: string;
+  tenant_id: string;
+  event_type: string;
+  severity: 'low' | 'medium' | 'high' | 'critical';
+  title: string;
+  message: string;
+  metadata?: Record<string, unknown>;
+  delivery_status: string;
+  http_status?: number | null;
+  delivery_error?: string | null;
 }
 
 export interface ActorIdentity {
@@ -406,3 +422,20 @@ export const ingestErpOrder = (payload: Record<string, unknown>, auth?: GatewayA
 
 export const getErpOrders = (auth?: GatewayAuthConfig) =>
   requestJson<{ orders: Record<string, unknown>[]; count: number }>('/api/v1/erp/orders', {}, auth);
+
+export const getAlerts = (limit = 50, auth?: GatewayAuthConfig) =>
+  requestJson<{ tenant_id: string; webhook_configured: boolean; alerts: AlertRecord[]; count: number }>(
+    `/api/v1/alerts?limit=${encodeURIComponent(String(limit))}`,
+    {},
+    auth
+  );
+
+export const sendTestAlert = (
+  payload: { title?: string; message?: string; severity?: 'low' | 'medium' | 'high' | 'critical' } = {},
+  auth?: GatewayAuthConfig
+) =>
+  requestJson<AlertRecord>(
+    '/api/v1/alerts/test',
+    { method: 'POST', body: JSON.stringify(payload) },
+    auth
+  );

@@ -64,13 +64,14 @@ from gateway.channels import (
     parse_whatsapp_webhook,
     verify_meta_signature,
 )
+from gateway.notifications import NotificationDispatcher
 from gateway.observability import MetricsRegistry, log_structured_event
 from gateway.rate_limit import SlidingWindowRateLimiter
 
 _COPILOT_ROOT = _REPO_ROOT / "agrolog-copilot"
 _STATIC_DIR = _COPILOT_ROOT / "src" / "agrolog_copilot" / "static"
 _SAMPLES_DIR = _COPILOT_ROOT / "samples"
-_APP_VERSION = "3.1.0"
+_APP_VERSION = "3.2.0"
 _SAFE_UPLOAD_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,120}$")
 _ALLOWED_UPLOAD_EXTENSIONS = frozenset({".xml", ".csv", ".xlsx"})
 _SAFE_LOTE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
@@ -159,6 +160,12 @@ class LearningFeedbackBody(BaseModel):
     feedback_note: str = Field(min_length=1)
 
 
+class AlertTestBody(BaseModel):
+    title: str = Field(default="Teste de alerta AgroLog OS", min_length=1, max_length=160)
+    message: str = Field(default="Verificação operacional do webhook de alertas.", min_length=1, max_length=600)
+    severity: str = Field(default="low", pattern="^(low|medium|high|critical)$")
+
+
 class ExtractOrderBody(BaseModel):
     document_text: str = Field(min_length=1, max_length=100_000)
 
@@ -233,6 +240,9 @@ def create_gateway_app(
     whatsapp_app_secret: str | None = None,
     whatsapp_tenant_map: dict[str, str] | None = None,
     rate_limit_rpm: int | None = None,
+    alert_webhook_url: str | None = None,
+    alert_webhook_secret: str | None = None,
+    alert_sender: Callable[[str, bytes, dict[str, str]], int] | None = None,
     ai_service: AgroLogAIService | None = None,
     ptax_fetcher: Callable[[str, float], dict[str, Any]] | None = None,
     weather_fetcher: Callable[[str, float], dict[str, Any]] | None = None,
@@ -281,6 +291,16 @@ def create_gateway_app(
         if whatsapp_app_secret is not None
         else (os.getenv("AGROLOG_WHATSAPP_APP_SECRET") or "")
     ).strip() or None
+    resolved_alert_url = (
+        alert_webhook_url
+        if alert_webhook_url is not None
+        else (os.getenv("AGROLOG_ALERT_WEBHOOK_URL") or "")
+    ).strip() or None
+    resolved_alert_secret = (
+        alert_webhook_secret
+        if alert_webhook_secret is not None
+        else (os.getenv("AGROLOG_ALERT_WEBHOOK_SECRET") or "")
+    ).strip() or None
 
     if whatsapp_tenant_map is not None:
         resolved_wa_tenant_map: dict[str, str] = {
@@ -303,6 +323,12 @@ def create_gateway_app(
             resolved_rpm = 0
 
     rate_limiter = SlidingWindowRateLimiter(resolved_rpm, 60.0) if resolved_rpm > 0 else None
+    notifier = NotificationDispatcher(
+        resolved_alert_url,
+        resolved_alert_secret,
+        allow_http=not is_production_env(),
+        sender=alert_sender,
+    )
 
     sandbox = DownloadsSandbox(resolved_downloads)
     tenant_sandbox_root = resolved_downloads.parent / f".tenants_{resolved_downloads.name}"
@@ -374,6 +400,7 @@ def create_gateway_app(
     api.state.metrics = metrics
     api.state.metrics_token = resolved_metrics_token
     api.state.rate_limiter = rate_limiter
+    api.state.notifier = notifier
     api.state.whatsapp_tenant_map = resolved_wa_tenant_map
     api.state.ai_service = resolved_ai_service
     api.state.learning_engine = learning_engine
@@ -518,12 +545,39 @@ def create_gateway_app(
             "jwt_configured": rbac.jwt_configured,
             "ai_configured": resolved_ai_service.is_configured(),
             "whatsapp_webhook_hmac": bool(resolved_wa_app_secret),
+            "alert_webhook_configured": notifier.is_configured(),
+            "alerts_recorded": len(notifier.list_alerts(tenant_id=actor.tenant_id, limit=200)),
             "skills_loaded": len(agent_orchestrator.skills),
             "sandbox_files": len(tenant_sb.list_files()),
             "ledger_blocks": len(ledger.list_blocks(limit=10_000, tenant_id=actor.tenant_id)),
             "dossiers_stored": len(store.list_dossiers(limit=500, tenant_id=actor.tenant_id)),
             "learning_events": len(learning_engine.list_events(limit=1000, tenant_id=actor.tenant_id)),
         }
+
+    # --- Alertas Outbound (Anti-SSRF + HMAC) ---
+
+    @api.get("/api/v1/alerts")
+    def list_alerts(request: Request, limit: int = Query(default=50, ge=1, le=200)) -> Dict[str, Any]:
+        actor = rbac.authorize(request, ("viewer", "operator", "approver", "admin"))
+        items = notifier.list_alerts(tenant_id=actor.tenant_id, limit=limit)
+        return {
+            "tenant_id": actor.tenant_id,
+            "webhook_configured": notifier.is_configured(),
+            "alerts": items,
+            "count": len(items),
+        }
+
+    @api.post("/api/v1/alerts/test")
+    def test_alert(body: AlertTestBody, request: Request) -> Dict[str, Any]:
+        actor = rbac.authorize(request, ("approver", "admin"))
+        return notifier.emit(
+            "manual_test_alert",
+            body.title,
+            body.message,
+            severity=body.severity,
+            tenant_id=actor.tenant_id,
+            metadata={"triggered_by": actor.actor_id},
+        )
 
     # --- Backend Seguro de IA (Gemini Interactions API) & OCR Multimodal ---
 
@@ -603,6 +657,18 @@ def create_gateway_app(
                 alert_tags=tags,
                 feedback_note=", ".join(reasons),
                 tenant_id=actor.tenant_id,
+            )
+            notifier.emit(
+                "ocr_humangate_required",
+                "Revisão humana necessária para ticket OCR",
+                f"Lote/ticket {body.lote_id or ocr.get('numero_ticket') or 'OCR-API'}: {', '.join(reasons)}.",
+                severity="medium",
+                tenant_id=actor.tenant_id,
+                metadata={
+                    "approval_id": req.approval_id,
+                    "confidence_score": conf,
+                    "umidade_percentual": umidade,
+                },
             )
 
         return {
@@ -939,6 +1005,18 @@ def create_gateway_app(
                     feedback_note=f"silo={normalized['silo_id']} {normalized['alert_status']}",
                     tenant_id=actor.tenant_id,
                 )
+                notifier.emit(
+                    "iot_silo_alert",
+                    f"Alerta IoT no silo {normalized['silo_id']}",
+                    f"{normalized['alert_status']} (umidade={normalized['umidade_pct']}%, temp={normalized['temperatura_c']}°C).",
+                    severity="high",
+                    tenant_id=actor.tenant_id,
+                    metadata={
+                        "silo_id": normalized["silo_id"],
+                        "umidade_pct": normalized["umidade_pct"],
+                        "temperatura_c": normalized["temperatura_c"],
+                    },
+                )
             return saved
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -992,6 +1070,15 @@ def create_gateway_app(
                 tags.append("divergencia_peso")
             if any("EUDR" in a for a in result.get("alerts", [])):
                 tags.append("eudr_pendente")
+            if "umidade_alta" in tags or "divergencia_peso" in tags:
+                notifier.emit(
+                    "dossier_alert",
+                    f"Alerta no dossiê {payload.lote_id}",
+                    "; ".join(result.get("alerts", [])[:3]),
+                    severity="medium",
+                    tenant_id=actor.tenant_id,
+                    metadata={"lote_id": payload.lote_id, "alert_tags": tags},
+                )
             learning_engine.record(
                 skill="dossier_pipeline",
                 outcome="COMPLETED",

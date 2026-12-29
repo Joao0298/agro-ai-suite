@@ -114,6 +114,12 @@ O ecossistema integra [agrolog-dashboard](./agrolog-dashboard) (React 19), [agro
 - **Runner de Migrações:** `.venv/bin/python scripts/apply_migrations.py --dry-run` (aplica `001`→`002`→`003` em ordem lexical e registra em `schema_migrations`).
 - **UI Estática Sincronizada (`v3.1`):** campo `Tenant ID`, download do pacote `EUDR TRACES (.zip)` e presets v3.0 no Console MCP.
 
+## AgroLog OS v3.2 — Alertas Outbound (Anti-SSRF + HMAC) & React Dashboard Live
+
+- **Motor de Alertas Outbound:** [`gateway/notifications.py`](./gateway/notifications.py) com validação anti-SSRF (HTTPS em produção, bloqueio de `localhost`, `.local`, `.internal` e IPs privados/loopback/metadata), assinatura HMAC `X-AgroLog-Signature-256`, histórico isolado por tenant e rotas `GET /api/v1/alerts` e `POST /api/v1/alerts/test` (`approver`/`admin`).
+- **Disparos Automáticos:** eventos críticos em `POST /api/v1/iot/telemetry` (umidade/temperatura), `POST /api/v1/ai/ocr-weighbill` (HumanGate) e `POST /api/v1/dossier/run` (umidade alta ou divergência de peso NF-e vs CT-e).
+- **Dashboard React Totalmente Unificado:** `Dashboard.tsx` (tela inicial com KPIs reais, gráfico de silos IoT, formulário de telemetria e alertas outbound), `OrderSyncList.tsx` (ERP live + formulário), `AiFeedbackKanban.tsx` (HumanGate real + feedback contínuo), `AIAgentHub.tsx` (fila HumanGate real + solver VRP 2-opt), `WeatherCalendar.tsx` (5 corredores portuários + OLS) e `Sidebar.tsx` em Português.
+
 ```bash
 # Backend + Testes + Lint
 python3 -m venv .venv
