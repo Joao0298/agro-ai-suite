@@ -89,13 +89,21 @@ O ecossistema integra [agrolog-dashboard](./agrolog-dashboard) (React 19), [agro
 - **Observabilidade:** middleware `X-Request-ID`, logs JSON estruturados com redação automática de segredos, `GET /ready` e `GET /metrics` (Prometheus).
 - **Deploy:** `Dockerfile`, `docker-compose.yml`, `docker-compose.prod.yml`, `deploy/render.yaml`, `deploy/cloudrun-service.yaml` e guia em [`docs/PRODUCTION_DEPLOY.md`](./docs/PRODUCTION_DEPLOY.md).
 
+## AgroLog OS v2.3 — Conectores de Campo, Upload Piloto & Transporte MCP `stdio`
+
+- **EUDR Satelital (INPE TerraBrasilis WFS):** `consultar_terrabrasilis_wfs` em `agrolog-mcp/src/agrolog_mcp/eudr.py` (opcional, *fail-closed* via `allow_live_satellite=true`).
+- **Ingestão Real IoT & ERP:** migração [`migrations/002_iot_and_erp.sql`](./migrations/002_iot_and_erp.sql), parser MQTT (`parse_mqtt_silo_payload`) e webhooks `POST /api/v1/iot/telemetry`, `GET /api/v1/iot/silos`, `POST /api/v1/erp/orders/ingest` e `GET /api/v1/erp/orders`.
+- **Upload Seguro de Piloto:** `POST /api/v1/sandbox/upload` (`.xml`, `.csv`, `.xlsx`) com bloqueio de *traversal*, limite de tamanho e validação anti-XXE antes de gravar em disco — disponível nas duas UIs.
+- **CLI de Piloto & Teste MCP Real:** execute `.venv/bin/python scripts/run_pilot_check.py --input-dir <pasta> --output-dir <saida>` para validar XMLs/planilhas reais e `pytest -v` (que agora valida `agrolog-mcp` e `agrologistics-mcp` via JSON-RPC `stdio` real).
+
 ```bash
 # Backend + Testes + Lint
 python3 -m venv .venv
 .venv/bin/pip install -e ./agrolog-mcp -e ./agrolob-mcp -e ./arquivos-baixados-mcp -e ./agrolog-copilot
 .venv/bin/pip install -r gateway/requirements.txt pytest httpx ruff
-.venv/bin/ruff check agrolog-mcp agrolob-mcp arquivos-baixados-mcp agrolog-copilot agents gateway agrologistics-mcp agrochain-mcp
+.venv/bin/ruff check agrolog-mcp agrolob-mcp arquivos-baixados-mcp agrolog-copilot agents gateway agrologistics-mcp agrochain-mcp scripts
 .venv/bin/pytest -v
+.venv/bin/python scripts/run_pilot_check.py --input-dir agrolog-copilot/samples
 .venv/bin/uvicorn gateway.main:app --host 127.0.0.1 --port 8000
 
 # Dashboard React 19 (em outro terminal)

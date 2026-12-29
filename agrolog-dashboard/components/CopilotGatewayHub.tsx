@@ -18,6 +18,7 @@ import {
   getSandboxFiles,
   runExportDossier,
   runHierarchy,
+  uploadSandboxFile,
   validateEudr,
   verifyLedger,
 } from '../services/gatewayService';
@@ -68,6 +69,7 @@ const CopilotGatewayHub: React.FC = () => {
   const [carCode, setCarCode] = useState<string>('PR-4127700-0123456789ABCDEF0123456789ABCDEF');
   const [eudrAreaHa, setEudrAreaHa] = useState<number>(25);
   const [eudrGeoJson, setEudrGeoJson] = useState<string>(DEFAULT_EUDR_GEOJSON);
+  const [allowLiveSatellite, setAllowLiveSatellite] = useState<boolean>(false);
 
   // Hierarchy inputs
   const [objective, setObjective] = useState<string>(
@@ -134,6 +136,29 @@ const CopilotGatewayHub: React.FC = () => {
     await refreshAll();
   };
 
+  const handleSandboxUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setLoading(true);
+    try {
+      const buf = await file.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      let binary = '';
+      for (let i = 0; i < bytes.length; i++) {
+        binary += String.fromCharCode(bytes[i]);
+      }
+      const b64 = btoa(binary);
+      const res = await uploadSandboxFile(file.name, b64);
+      setOutputJson(JSON.stringify(res, null, 2));
+      await refreshAll();
+    } catch (err: any) {
+      setOutputJson(JSON.stringify({ error: err?.message }, null, 2));
+    } finally {
+      setLoading(false);
+      e.target.value = '';
+    }
+  };
+
   const handleRunDossier = async () => {
     setLoading(true);
     try {
@@ -183,6 +208,7 @@ const CopilotGatewayHub: React.FC = () => {
         area_ha_declarada: eudrAreaHa,
         cultura: 'soja',
         lote_id: loteId,
+        allow_live_satellite: allowLiveSatellite,
       });
       setOutputJson(JSON.stringify(data, null, 2));
     } catch (err: any) {
@@ -248,7 +274,7 @@ const CopilotGatewayHub: React.FC = () => {
     <div className="p-6 space-y-6">
       <div className="bg-card border border-border rounded-lg p-5 flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h2 className="text-xl font-bold text-foreground">Copilot Gateway Hub (API Real v2.2)</h2>
+          <h2 className="text-xl font-bold text-foreground">Copilot Gateway Hub (API Real v2.3)</h2>
           <p className="text-sm text-muted-foreground mt-1">
             Conecta o painel React aos servidores MCP, HumanGate (SQLite/PostgreSQL), RBAC (API Key/JWT), Gemini backend seguro, EUDR, Hierarquia e Ledger SHA-256.
           </p>
@@ -438,7 +464,7 @@ const CopilotGatewayHub: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button type="button" disabled={loading || !health} onClick={handleRunDossier} className="px-4 py-2 rounded-md bg-agrolog-green text-black font-semibold text-sm disabled:opacity-50">
               Gerar Dossiê Auditável
             </button>
@@ -453,6 +479,10 @@ const CopilotGatewayHub: React.FC = () => {
             <button type="button" onClick={handleVerifyLedger} className="px-4 py-2 rounded-md border border-border text-sm font-medium hover:bg-muted">
               Verificar Ledger ({ledgerStatus})
             </button>
+            <label className="px-3 py-2 rounded-md border border-border bg-muted text-xs font-semibold cursor-pointer hover:opacity-90">
+              Enviar XML/CSV/XLSX
+              <input type="file" accept=".xml,.csv,.xlsx" onChange={handleSandboxUpload} className="sr-only" disabled={loading || !health} />
+            </label>
           </div>
 
           <div className="pt-4 border-t border-border space-y-2">
@@ -521,6 +551,14 @@ const CopilotGatewayHub: React.FC = () => {
               rows={3}
               className="w-full px-2.5 py-1.5 text-xs rounded border border-border bg-background font-mono"
             />
+            <label className="inline-flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
+              <input
+                type="checkbox"
+                checked={allowLiveSatellite}
+                onChange={(e) => setAllowLiveSatellite(e.target.checked)}
+              />
+              Consultar INPE TerraBrasilis WFS (live, fail-closed)
+            </label>
             <button
               type="button"
               disabled={loading || !health}

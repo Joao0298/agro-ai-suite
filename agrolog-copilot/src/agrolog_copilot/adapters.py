@@ -127,17 +127,85 @@ class ShadowCBSIBSTaxAdapter(TaxWorkbenchAdapter):
         }
 
 
-def get_adapters_status(sandbox: DownloadsSandbox) -> dict[str, Any]:
+def parse_mqtt_silo_payload(raw_payload: str | bytes | dict[str, Any]) -> dict[str, Any]:
+    """Normaliza payload IoT MQTT/webhook (Procer / Kepler Weber / genérico) e calcula alertas."""
+    import json
+
+    if isinstance(raw_payload, (bytes, bytearray)):
+        data = json.loads(raw_payload.decode("utf-8"))
+    elif isinstance(raw_payload, str):
+        data = json.loads(raw_payload)
+    elif isinstance(raw_payload, dict):
+        data = raw_payload
+    else:
+        raise ValueError("Payload IoT inválido: esperado JSON ou dict")
+
+    if not isinstance(data, dict):
+        raise ValueError("Payload IoT deve ser um objeto JSON")
+
+    silo_id = str(data.get("silo_id") or data.get("id_silo") or "").strip()
+    if not silo_id:
+        raise ValueError("Campo obrigatório ausente: silo_id / id_silo")
+
+    vol_raw = data.get("volume_t") if data.get("volume_t") is not None else data.get("volume")
+    umid_raw = (
+        data.get("umidade_pct")
+        if data.get("umidade_pct") is not None
+        else (data.get("umidade") if data.get("umidade") is not None else data.get("moisture"))
+    )
+    temp_raw = (
+        data.get("temperatura_c")
+        if data.get("temperatura_c") is not None
+        else (data.get("temperatura") if data.get("temperatura") is not None else data.get("temperature"))
+    )
+    if vol_raw is None or umid_raw is None:
+        raise ValueError("Campos obrigatórios ausentes: volume_t e umidade_pct")
+
+    volume_t = _parse_locale_float(vol_raw)
+    umidade_pct = _parse_locale_float(umid_raw)
+    if volume_t < 0:
+        raise ValueError("volume_t não pode ser negativo")
+    if not (0.0 <= umidade_pct <= 100.0):
+        raise ValueError("umidade_pct deve estar entre 0 e 100")
+
+    temperatura_c: float | None = None
+    if temp_raw is not None and temp_raw != "":
+        temperatura_c = _parse_locale_float(temp_raw)
+        if not (-20.0 <= temperatura_c <= 90.0):
+            raise ValueError("temperatura_c fora da faixa válida (-20..90 °C)")
+
+    alerts: list[str] = []
+    if umidade_pct > 14.0:
+        alerts.append("ALERTA: Umidade alta!")
+    if temperatura_c is not None and temperatura_c > 30.0:
+        alerts.append("ALERTA: Temperatura crítica!")
+
+    return {
+        "silo_id": silo_id,
+        "volume_t": volume_t,
+        "umidade_pct": umidade_pct,
+        "temperatura_c": temperatura_c,
+        "local": str(data.get("local") or data.get("location") or "").strip(),
+        "source": str(data.get("source") or "mqtt_webhook").strip(),
+        "alert_status": " | ".join(alerts) if alerts else "OK",
+    }
+
+
+def get_adapters_status(sandbox: DownloadsSandbox, store: Any = None) -> dict[str, Any]:
     erp_local = FileDropERPAdapter(sandbox)
     silo_local = LocalSiloTelemetryAdapter()
+    ingested_readings = len(store.list_latest_silo_readings(limit=500)) if store is not None else 0
+    ingested_orders = len(store.list_erp_orders(limit=500)) if store is not None else 0
     return {
         "erp": {
-            "active": "file_drop_erp",
+            "active": "erp_webhook" if ingested_orders > 0 else "file_drop_erp",
             "file_drop_orders_count": erp_local.fetch_orders()["count"],
+            "ingested_orders_count": ingested_orders,
             "totvs_siagri": TotvsSiagriERPStub().fetch_orders(),
         },
         "silo_telemetry": {
-            "active": "local_silo_telemetry",
+            "active": "iot_webhook" if ingested_readings > 0 else "local_silo_telemetry",
+            "ingested_readings_count": ingested_readings,
             "silos": silo_local.list_silos()["silos"],
             "mqtt_lora": MQTTSiloTelemetryStub().list_silos(),
         },
@@ -148,9 +216,9 @@ def get_adapters_status(sandbox: DownloadsSandbox) -> dict[str, Any]:
             "legal_tax_filing": False,
         },
         "eudr_satellite": {
-            "active": "geometry_car_validator",
+            "active": "geometry_car_validator + inpe_terrabrasilis_wfs_optional",
             "official_satellite_verified": False,
-            "prodes_deter_stub": True,
+            "prodes_deter_stub": False,
         },
     }
 

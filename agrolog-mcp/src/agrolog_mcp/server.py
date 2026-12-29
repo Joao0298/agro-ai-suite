@@ -53,8 +53,8 @@ def consultar_clima_corredor(regiao:str,dias:int=5):
     """Fetch corridor precipitation forecast from Open-Meteo; fail-closed if offline."""
     return fetch_corridor_weather(regiao,dias)
 @mcp.tool()
-def validar_conformidade_eudr(car_code:str,geojson_geometry:dict,area_ha_declarada:float|None=None,data_producao_iso:str|None=None,cultura:str="soja",lote_id:str="LOTE-EUDR"):
-    """Validate CAR format and GeoJSON (>4 ha polygon rule) for EUDR pre-DDS; does not run official satellite check."""
-    return validate_eudr(car_code,geojson_geometry,area_ha_declarada=area_ha_declarada,data_producao_iso=data_producao_iso,cultura=cultura,lote_id=lote_id)
+def validar_conformidade_eudr(car_code:str,geojson_geometry:dict,area_ha_declarada:float|None=None,data_producao_iso:str|None=None,cultura:str="soja",lote_id:str="LOTE-EUDR",allow_live_satellite:bool=False):
+    """Validate CAR format, GeoJSON (>4 ha polygon rule), and optional live INPE TerraBrasilis WFS check."""
+    return validate_eudr(car_code,geojson_geometry,area_ha_declarada=area_ha_declarada,data_producao_iso=data_producao_iso,cultura=cultura,lote_id=lote_id,allow_live_satellite=allow_live_satellite)
 def main(): mcp.run(transport=os.getenv("MCP_TRANSPORT","stdio"))
 if __name__=="__main__": main()

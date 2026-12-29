@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AgroLog Copilot v2.1 — Orquestrador MCP (Cenário B)</title>
+  <title>AgroLog Copilot v2.3 — Orquestrador MCP (Cenário B)</title>
   <meta name="description" content="Camada de copiloto determinístico sobre NF-e/CT-e XML, contratos de balança, EUDR pré-DDS, hierarquia multi-agente e ledger auditável SHA-256." />
   <style>
     :root {
@@ -165,7 +165,7 @@
     <header class="panel">
       <div class="header-top">
         <div>
-          <h1>AgroLog Copilot v2.1 — Cenário B</h1>
+          <h1>AgroLog Copilot v2.3 — Cenário B</h1>
           <p>Orquestrador MCP determinístico sobre NF-e/CT-e XML, contratos de balança, EUDR pré-DDS, hierarquia multi-agente e ledger SHA-256.</p>
         </div>
         <div class="badges">
@@ -280,6 +280,10 @@
                 <button type="button" id="btn-export-html" class="btn">Exportar HTML/PDF</button>
                 <button type="button" id="btn-export-json" class="btn">Exportar JSON</button>
                 <button type="button" id="btn-refresh-files" class="btn">Atualizar Sandbox</button>
+                <label class="btn" style="cursor:pointer">
+                  Enviar XML/CSV/XLSX
+                  <input id="d-upload" type="file" accept=".xml,.csv,.xlsx" class="visually-hidden" />
+                </label>
               </div>
             </form>
           </section>
@@ -411,6 +415,9 @@
               <div class="field">
                 <label for="e-geom">Geometria GeoJSON</label>
                 <textarea id="e-geom">{"type":"Polygon","coordinates":[[[-53.75,-24.72],[-53.74,-24.72],[-53.74,-24.71],[-53.75,-24.71],[-53.75,-24.72]]]}</textarea>
+              </div>
+              <div class="checkbox-row">
+                <label><input id="e-live-sat" type="checkbox" /> Consultar INPE TerraBrasilis WFS (live, fail-closed)</label>
               </div>
               <button type="submit" class="btn btn-primary">Validar Geometria EUDR</button>
             </form>
@@ -689,6 +696,34 @@
 
       $('#btn-refresh-files').addEventListener('click', loadHealthAndFiles);
 
+      $('#d-upload').addEventListener('change', async e => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        try {
+          const buf = await file.arrayBuffer();
+          const bytes = new Uint8Array(buf);
+          let binary = '';
+          for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+          const res = await apiFetch('/api/v1/sandbox/upload', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ filename: file.name, content_base64: btoa(binary) })
+          });
+          const data = await res.json();
+          $('#dossier-json').textContent = JSON.stringify(data, null, 2);
+          if (res.ok) {
+            announce(`Arquivo ${data.relative_path} enviado para a sandbox.`);
+            loadHealthAndFiles();
+          } else {
+            announce(`Erro no upload: ${data.detail || res.status}`);
+          }
+        } catch (err) {
+          $('#dossier-json').textContent = JSON.stringify({ error: err.message }, null, 2);
+        } finally {
+          e.target.value = '';
+        }
+      });
+
       $('#dossier-form').addEventListener('submit', async e => {
         e.preventDefault();
         const btn = $('#btn-run-dossier');
@@ -785,7 +820,8 @@
               car_code: $('#e-car').value.trim(),
               geojson_geometry: geom,
               area_ha_declarada: parseFloat($('#e-area').value || '0'),
-              lote_id: $('#d-lote').value.trim() || 'LOTE-EUDR'
+              lote_id: $('#d-lote').value.trim() || 'LOTE-EUDR',
+              allow_live_satellite: $('#e-live-sat').checked
             })
           });
           const data = await res.json();

@@ -1,11 +1,13 @@
-"""FastAPI Gateway unificado v2.2: multi-backend (SQLite/PostgreSQL), RBAC+JWT, observabilidade Prometheus, AI backend, EUDR e hierarquia."""
+"""FastAPI Gateway unificado v2.3: SQLite/PostgreSQL, RBAC+JWT, upload piloto, IoT/ERP webhooks, EUDR WFS INPE e Prometheus."""
 
 from __future__ import annotations
 
+import base64
 from dataclasses import asdict
 import hmac
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import sys
@@ -32,7 +34,11 @@ from agents.hierarchy import HierarchicalAgentSystem
 from agents.learning import ContinuousLearningEngine
 from agents.orchestrator import AgroLogOrchestrator
 from agents.registry import list_skill_summaries
-from agrolog_copilot.adapters import get_adapters_status
+from agrolog_copilot.adapters import (
+    LocalSiloTelemetryAdapter,
+    get_adapters_status,
+    parse_mqtt_silo_payload,
+)
 from agrolog_copilot.auth import RBACManager
 from agrolog_copilot.ledger import create_audit_ledger
 from agrolog_copilot.orchestrator import (
@@ -42,6 +48,7 @@ from agrolog_copilot.orchestrator import (
 )
 from agrolog_copilot.store import create_copilot_store
 from agrolog_mcp.eudr import validar_conformidade_eudr
+from agrolog_mcp.xml_parser import extrair_documento_fiscal_xml
 from arquivos_baixados_mcp.sandbox import DownloadsSandbox
 from gateway.ai_service import AIServiceUnavailableError, AgroLogAIService
 from gateway.observability import MetricsRegistry, log_structured_event
@@ -49,7 +56,9 @@ from gateway.observability import MetricsRegistry, log_structured_event
 _COPILOT_ROOT = _REPO_ROOT / "agrolog-copilot"
 _STATIC_DIR = _COPILOT_ROOT / "src" / "agrolog_copilot" / "static"
 _SAMPLES_DIR = _COPILOT_ROOT / "samples"
-_APP_VERSION = "2.2.0"
+_APP_VERSION = "2.3.0"
+_SAFE_UPLOAD_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,120}$")
+_ALLOWED_UPLOAD_EXTENSIONS = frozenset({".xml", ".csv", ".xlsx"})
 _DEFAULT_CORS_ORIGINS = [
     "http://localhost:3000",
     "http://127.0.0.1:3000",
@@ -91,6 +100,33 @@ class EudrValidateBody(BaseModel):
     data_producao_iso: Optional[str] = None
     cultura: str = "soja"
     lote_id: str = "LOTE-EUDR"
+    allow_live_satellite: bool = False
+
+
+class SandboxUploadBody(BaseModel):
+    filename: str = Field(min_length=1, max_length=120)
+    content_text: Optional[str] = None
+    content_base64: Optional[str] = None
+
+
+class SiloTelemetryBody(BaseModel):
+    silo_id: str = Field(min_length=1, max_length=64)
+    volume_t: float = Field(ge=0)
+    umidade_pct: float = Field(ge=0, le=100)
+    temperatura_c: Optional[float] = Field(default=None, ge=-20, le=90)
+    local: str = ""
+    source: str = "iot_webhook"
+
+
+class ErpOrderIngestBody(BaseModel):
+    external_order_id: str = Field(min_length=1, max_length=80)
+    source_system: str = Field(default="erp_webhook", min_length=1, max_length=64)
+    customer_name: str = Field(min_length=1, max_length=200)
+    product_name: str = Field(min_length=1, max_length=120)
+    quantity_ton: float = Field(gt=0)
+    destino: str = ""
+    status: str = "RECEIVED"
+    payload: Dict[str, Any] = Field(default_factory=dict)
 
 
 class HierarchyRunBody(BaseModel):
@@ -144,6 +180,7 @@ def create_gateway_app(
     ai_service: AgroLogAIService | None = None,
     ptax_fetcher: Callable[[str, float], dict[str, Any]] | None = None,
     weather_fetcher: Callable[[str, float], dict[str, Any]] | None = None,
+    satellite_fetcher: Callable[[str, float], dict[str, Any]] | None = None,
 ) -> FastAPI:
     env_downloads = os.getenv("DOWNLOADS_DIR")
     if downloads_dir is not None:
@@ -461,7 +498,7 @@ def create_gateway_app(
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-    # --- Dossiê, Sandbox, MCP Direto, Ledger, EUDR, Adaptadores ---
+    # --- Sandbox, Upload Seguro, Dossiê, IoT/ERP Webhooks, EUDR ---
 
     @api.get("/api/v1/sandbox/files")
     def sandbox_files(
@@ -477,6 +514,119 @@ def create_gateway_app(
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         except (FileNotFoundError, NotADirectoryError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @api.post("/api/v1/sandbox/upload")
+    def sandbox_upload(payload: SandboxUploadBody, request: Request) -> Dict[str, Any]:
+        rbac.authorize(request, ("operator", "approver", "admin"))
+        filename = payload.filename.strip()
+        if (
+            ".." in filename
+            or "/" in filename
+            or "\\" in filename
+            or not _SAFE_UPLOAD_FILENAME_RE.fullmatch(filename)
+        ):
+            raise HTTPException(status_code=400, detail="Nome de arquivo inválido para upload seguro")
+        suffix = Path(filename).suffix.lower()
+        if suffix not in _ALLOWED_UPLOAD_EXTENSIONS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Extensão não permitida ({suffix}). Use {sorted(_ALLOWED_UPLOAD_EXTENSIONS)}",
+            )
+
+        raw_bytes: bytes
+        if payload.content_base64 is not None:
+            try:
+                raw_bytes = base64.b64decode(payload.content_base64, validate=True)
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"content_base64 inválido: {exc}") from exc
+        elif payload.content_text is not None:
+            raw_bytes = payload.content_text.encode("utf-8")
+        else:
+            raise HTTPException(status_code=400, detail="Informe content_text ou content_base64")
+
+        if not raw_bytes:
+            raise HTTPException(status_code=400, detail="Arquivo vazio não permitido")
+        if len(raw_bytes) > sandbox.max_bytes:
+            raise HTTPException(status_code=413, detail="Arquivo excede o limite de tamanho da sandbox")
+
+        xml_preview: dict[str, Any] | None = None
+        if suffix == ".xml":
+            try:
+                xml_text = raw_bytes.decode("utf-8-sig")
+                parsed = extrair_documento_fiscal_xml(xml_text)
+                xml_preview = {
+                    "document_type": parsed.get("document_type"),
+                    "numero": parsed.get("numero_nf") or parsed.get("numero_ct"),
+                }
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"XML rejeitado na validação de segurança: {exc}") from exc
+
+        try:
+            target = sandbox.resolve(filename, must_exist=False)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        target.write_bytes(raw_bytes)
+        return {
+            "uploaded": True,
+            "relative_path": filename,
+            "size_bytes": len(raw_bytes),
+            "format": suffix.lstrip("."),
+            "xml_preview": xml_preview,
+        }
+
+    @api.post("/api/v1/iot/telemetry")
+    def ingest_iot_telemetry(payload: SiloTelemetryBody, request: Request) -> Dict[str, Any]:
+        actor = rbac.authorize(request, ("operator", "approver", "admin"))
+        try:
+            normalized = parse_mqtt_silo_payload(payload.model_dump())
+            saved = store.record_silo_reading(normalized)
+            if normalized["alert_status"] != "OK":
+                tags = []
+                if "Umidade" in normalized["alert_status"]:
+                    tags.append("umidade_alta")
+                if "Temperatura" in normalized["alert_status"]:
+                    tags.append("temperatura_critica")
+                learning_engine.record(
+                    skill="iot_telemetry",
+                    outcome="ALERT",
+                    actor=actor.actor_id,
+                    alert_tags=tags,
+                    feedback_note=f"silo={normalized['silo_id']} {normalized['alert_status']}",
+                )
+            return saved
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @api.get("/api/v1/iot/silos")
+    def list_iot_silos(request: Request, limit: int = Query(default=50, ge=1, le=500)) -> Dict[str, Any]:
+        rbac.authorize(request, ("viewer", "operator", "approver", "admin"))
+        real_readings = store.list_latest_silo_readings(limit=limit)
+        if real_readings:
+            return {
+                "readings": real_readings,
+                "count": len(real_readings),
+                "simulated_fallback": False,
+                "fallback_silos": [],
+            }
+        fallback = LocalSiloTelemetryAdapter().list_silos()["silos"]
+        return {
+            "readings": [],
+            "count": 0,
+            "simulated_fallback": True,
+            "fallback_silos": fallback,
+        }
+
+    @api.post("/api/v1/erp/orders/ingest")
+    def ingest_erp_order(payload: ErpOrderIngestBody, request: Request) -> Dict[str, Any]:
+        rbac.authorize(request, ("operator", "approver", "admin"))
+        saved = store.upsert_erp_order(payload.model_dump())
+        return {"ingested": True, "order": saved}
+
+    @api.get("/api/v1/erp/orders")
+    def list_erp_orders(request: Request, limit: int = Query(default=100, ge=1, le=500)) -> Dict[str, Any]:
+        rbac.authorize(request, ("viewer", "operator", "approver", "admin"))
+        items = store.list_erp_orders(limit=limit)
+        return {"orders": items, "count": len(items)}
 
     @api.post("/api/v1/dossier/run")
     def run_dossier(payload: DossierRequest, request: Request) -> Dict[str, Any]:
@@ -565,6 +715,8 @@ def create_gateway_app(
                 data_producao_iso=payload.data_producao_iso,
                 cultura=payload.cultura,
                 lote_id=payload.lote_id,
+                allow_live_satellite=payload.allow_live_satellite,
+                satellite_fetcher=satellite_fetcher,
             )
         except (TypeError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -572,7 +724,7 @@ def create_gateway_app(
     @api.get("/api/v1/adapters/status")
     def adapters_status(request: Request) -> Dict[str, Any]:
         rbac.authorize(request, ("viewer", "operator", "approver", "admin"))
-        return get_adapters_status(sandbox)
+        return get_adapters_status(sandbox, store=store)
 
     # --- Hierarquia Multi-Agente & Aprendizado Contínuo ---
 

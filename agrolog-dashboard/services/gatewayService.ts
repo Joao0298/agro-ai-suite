@@ -237,3 +237,35 @@ export const getCropPredictionAI = <T = Record<string, unknown>>(region: string,
     { method: 'POST', body: JSON.stringify({ region, crop_type: cropType }) },
     auth
   );
+
+export const uploadSandboxFile = (
+  filename: string,
+  contentBase64: string,
+  auth?: GatewayAuthConfig
+) =>
+  requestJson<{ uploaded: boolean; relative_path: string; size_bytes: number; format: string }>(
+    '/api/v1/sandbox/upload',
+    { method: 'POST', body: JSON.stringify({ filename, content_base64: contentBase64 }) },
+    auth
+  );
+
+export const ingestSiloTelemetry = (payload: Record<string, unknown>, auth?: GatewayAuthConfig) =>
+  requestJson<Record<string, unknown>>(
+    '/api/v1/iot/telemetry',
+    { method: 'POST', body: JSON.stringify(payload) },
+    auth
+  );
+
+export const getIotSilos = (auth?: GatewayAuthConfig) =>
+  requestJson<Record<string, unknown>>('/api/v1/iot/silos', {}, auth);
+
+export const ingestErpOrder = (payload: Record<string, unknown>, auth?: GatewayAuthConfig) =>
+  requestJson<Record<string, unknown>>(
+    '/api/v1/erp/orders/ingest',
+    { method: 'POST', body: JSON.stringify(payload) },
+    auth
+  );
+
+export const getErpOrders = (auth?: GatewayAuthConfig) =>
+  requestJson<{ orders: Record<string, unknown>[]; count: number }>('/api/v1/erp/orders', {}, auth);
+

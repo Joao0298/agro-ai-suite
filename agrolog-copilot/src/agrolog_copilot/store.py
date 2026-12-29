@@ -26,6 +26,10 @@ class StoreProtocol(Protocol):
         latency_ms: float = 0.0,
     ) -> dict[str, Any]: ...
     def list_learning_events(self, limit: int = 200) -> list[dict[str, Any]]: ...
+    def record_silo_reading(self, reading: dict[str, Any]) -> dict[str, Any]: ...
+    def list_latest_silo_readings(self, limit: int = 50) -> list[dict[str, Any]]: ...
+    def upsert_erp_order(self, order: dict[str, Any]) -> dict[str, Any]: ...
+    def list_erp_orders(self, limit: int = 100) -> list[dict[str, Any]]: ...
     def ping(self) -> bool: ...
 
 
@@ -53,7 +57,7 @@ def _is_postgres_dsn(dsn: str | None) -> bool:
 
 
 class SQLiteCopilotStore:
-    """Implementação SQLite para dossiês de exportação e eventos de aprendizado contínuo."""
+    """Implementação SQLite para dossiês, aprendizado, telemetria IoT e pedidos ERP."""
 
     backend_name = "sqlite"
 
@@ -97,7 +101,40 @@ class SQLiteCopilotStore:
                     )
                     """
                 )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS silo_telemetry_readings (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        silo_id TEXT NOT NULL,
+                        recorded_at TEXT NOT NULL,
+                        volume_t REAL NOT NULL,
+                        umidade_pct REAL NOT NULL,
+                        temperatura_c REAL,
+                        local TEXT NOT NULL DEFAULT '',
+                        source TEXT NOT NULL,
+                        alert_status TEXT NOT NULL
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS erp_orders (
+                        external_order_id TEXT PRIMARY KEY,
+                        created_at TEXT NOT NULL,
+                        source_system TEXT NOT NULL,
+                        customer_name TEXT NOT NULL,
+                        product_name TEXT NOT NULL,
+                        quantity_ton REAL NOT NULL,
+                        destino TEXT NOT NULL DEFAULT '',
+                        status TEXT NOT NULL,
+                        payload_json TEXT NOT NULL
+                    )
+                    """
+                )
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_dossiers_lote ON dossiers (lote_id)")
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_silo_telemetry_silo_time ON silo_telemetry_readings (silo_id, recorded_at DESC)"
+                )
 
     def ping(self) -> bool:
         try:
@@ -205,9 +242,145 @@ class SQLiteCopilotStore:
             for r in rows
         ]
 
+    def record_silo_reading(self, reading: dict[str, Any]) -> dict[str, Any]:
+        recorded_at = str(reading.get("recorded_at") or datetime.now(timezone.utc).isoformat())
+        silo_id = str(reading["silo_id"])
+        volume_t = float(reading["volume_t"])
+        umidade_pct = float(reading["umidade_pct"])
+        temperatura_c = float(reading["temperatura_c"]) if reading.get("temperatura_c") is not None else None
+        local = str(reading.get("local") or "")
+        source = str(reading.get("source") or "iot_webhook")
+        alert_status = str(reading.get("alert_status") or "OK")
+        with closing(self._connect()) as conn:
+            with conn:
+                cur = conn.execute(
+                    """
+                    INSERT INTO silo_telemetry_readings (
+                        silo_id, recorded_at, volume_t, umidade_pct, temperatura_c, local, source, alert_status
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (silo_id, recorded_at, volume_t, umidade_pct, temperatura_c, local, source, alert_status),
+                )
+                row_id = cur.lastrowid
+        return {
+            "id": row_id,
+            "silo_id": silo_id,
+            "recorded_at": recorded_at,
+            "volume_t": volume_t,
+            "umidade_pct": umidade_pct,
+            "temperatura_c": temperatura_c,
+            "local": local,
+            "source": source,
+            "alert_status": alert_status,
+        }
+
+    def list_latest_silo_readings(self, limit: int = 50) -> list[dict[str, Any]]:
+        safe_limit = max(1, min(limit, 500))
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                """
+                SELECT id, silo_id, recorded_at, volume_t, umidade_pct, temperatura_c, local, source, alert_status
+                FROM silo_telemetry_readings ORDER BY id DESC LIMIT ?
+                """,
+                (safe_limit,),
+            ).fetchall()
+        return [
+            {
+                "id": r["id"],
+                "silo_id": r["silo_id"],
+                "recorded_at": r["recorded_at"],
+                "volume_t": r["volume_t"],
+                "umidade_pct": r["umidade_pct"],
+                "temperatura_c": r["temperatura_c"],
+                "local": r["local"],
+                "source": r["source"],
+                "alert_status": r["alert_status"],
+            }
+            for r in rows
+        ]
+
+    def upsert_erp_order(self, order: dict[str, Any]) -> dict[str, Any]:
+        ext_id = str(order["external_order_id"]).strip()
+        created_at = str(order.get("created_at") or datetime.now(timezone.utc).isoformat())
+        source_system = str(order.get("source_system") or "erp_webhook")
+        customer_name = str(order["customer_name"])
+        product_name = str(order["product_name"])
+        quantity_ton = float(order["quantity_ton"])
+        destino = str(order.get("destino") or "")
+        status = str(order.get("status") or "RECEIVED")
+        payload_dict = order.get("payload") if isinstance(order.get("payload"), dict) else {}
+        payload_json = json.dumps(payload_dict, ensure_ascii=False)
+        with closing(self._connect()) as conn:
+            with conn:
+                conn.execute(
+                    """
+                    INSERT INTO erp_orders (
+                        external_order_id, created_at, source_system, customer_name,
+                        product_name, quantity_ton, destino, status, payload_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(external_order_id) DO UPDATE SET
+                        created_at = excluded.created_at,
+                        source_system = excluded.source_system,
+                        customer_name = excluded.customer_name,
+                        product_name = excluded.product_name,
+                        quantity_ton = excluded.quantity_ton,
+                        destino = excluded.destino,
+                        status = excluded.status,
+                        payload_json = excluded.payload_json
+                    """,
+                    (
+                        ext_id,
+                        created_at,
+                        source_system,
+                        customer_name,
+                        product_name,
+                        quantity_ton,
+                        destino,
+                        status,
+                        payload_json,
+                    ),
+                )
+        return {
+            "external_order_id": ext_id,
+            "created_at": created_at,
+            "source_system": source_system,
+            "customer_name": customer_name,
+            "product_name": product_name,
+            "quantity_ton": quantity_ton,
+            "destino": destino,
+            "status": status,
+            "payload": payload_dict,
+        }
+
+    def list_erp_orders(self, limit: int = 100) -> list[dict[str, Any]]:
+        safe_limit = max(1, min(limit, 500))
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                """
+                SELECT external_order_id, created_at, source_system, customer_name,
+                       product_name, quantity_ton, destino, status, payload_json
+                FROM erp_orders ORDER BY created_at DESC LIMIT ?
+                """,
+                (safe_limit,),
+            ).fetchall()
+        return [
+            {
+                "external_order_id": r["external_order_id"],
+                "created_at": r["created_at"],
+                "source_system": r["source_system"],
+                "customer_name": r["customer_name"],
+                "product_name": r["product_name"],
+                "quantity_ton": r["quantity_ton"],
+                "destino": r["destino"],
+                "status": r["status"],
+                "payload": json.loads(r["payload_json"]),
+            }
+            for r in rows
+        ]
+
 
 class PostgresCopilotStore:
-    """Implementação PostgreSQL/Supabase para dossiês e aprendizado contínuo."""
+    """Implementação PostgreSQL/Supabase para dossiês, aprendizado, telemetria IoT e pedidos ERP."""
 
     backend_name = "postgres"
 
@@ -258,7 +431,40 @@ class PostgresCopilotStore:
                     )
                     """
                 )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS silo_telemetry_readings (
+                        id BIGSERIAL PRIMARY KEY,
+                        silo_id TEXT NOT NULL,
+                        recorded_at TIMESTAMPTZ NOT NULL,
+                        volume_t DOUBLE PRECISION NOT NULL,
+                        umidade_pct DOUBLE PRECISION NOT NULL,
+                        temperatura_c DOUBLE PRECISION,
+                        local TEXT NOT NULL DEFAULT '',
+                        source TEXT NOT NULL,
+                        alert_status TEXT NOT NULL
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS erp_orders (
+                        external_order_id TEXT PRIMARY KEY,
+                        created_at TIMESTAMPTZ NOT NULL,
+                        source_system TEXT NOT NULL,
+                        customer_name TEXT NOT NULL,
+                        product_name TEXT NOT NULL,
+                        quantity_ton DOUBLE PRECISION NOT NULL,
+                        destino TEXT NOT NULL DEFAULT '',
+                        status TEXT NOT NULL,
+                        payload_json JSONB NOT NULL
+                    )
+                    """
+                )
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_dossiers_lote_id ON dossiers (lote_id)")
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_silo_telemetry_silo_time ON silo_telemetry_readings (silo_id, recorded_at DESC)"
+                )
 
     def ping(self) -> bool:
         try:
@@ -399,6 +605,169 @@ class PostgresCopilotStore:
                     "alert_tags": _decode_json(r[5]),
                     "feedback_note": r[6],
                     "latency_ms": float(r[7]),
+                })
+        return items
+
+    def record_silo_reading(self, reading: dict[str, Any]) -> dict[str, Any]:
+        recorded_at = str(reading.get("recorded_at") or datetime.now(timezone.utc).isoformat())
+        silo_id = str(reading["silo_id"])
+        volume_t = float(reading["volume_t"])
+        umidade_pct = float(reading["umidade_pct"])
+        temperatura_c = float(reading["temperatura_c"]) if reading.get("temperatura_c") is not None else None
+        local = str(reading.get("local") or "")
+        source = str(reading.get("source") or "iot_webhook")
+        alert_status = str(reading.get("alert_status") or "OK")
+        with closing(self._connect()) as conn:
+            with conn:
+                row = conn.execute(
+                    """
+                    INSERT INTO silo_telemetry_readings (
+                        silo_id, recorded_at, volume_t, umidade_pct, temperatura_c, local, source, alert_status
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                    RETURNING id
+                    """,
+                    (silo_id, recorded_at, volume_t, umidade_pct, temperatura_c, local, source, alert_status),
+                ).fetchone()
+                row_id = row["id"] if isinstance(row, dict) else row[0]
+        return {
+            "id": row_id,
+            "silo_id": silo_id,
+            "recorded_at": recorded_at,
+            "volume_t": volume_t,
+            "umidade_pct": umidade_pct,
+            "temperatura_c": temperatura_c,
+            "local": local,
+            "source": source,
+            "alert_status": alert_status,
+        }
+
+    def list_latest_silo_readings(self, limit: int = 50) -> list[dict[str, Any]]:
+        safe_limit = max(1, min(limit, 500))
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                """
+                SELECT id, silo_id, recorded_at, volume_t, umidade_pct, temperatura_c, local, source, alert_status
+                FROM silo_telemetry_readings ORDER BY id DESC LIMIT %s
+                """,
+                (safe_limit,),
+            ).fetchall()
+        items: list[dict[str, Any]] = []
+        for r in rows:
+            if isinstance(r, dict):
+                items.append({
+                    "id": r["id"],
+                    "silo_id": r["silo_id"],
+                    "recorded_at": _iso_str(r["recorded_at"]),
+                    "volume_t": float(r["volume_t"]),
+                    "umidade_pct": float(r["umidade_pct"]),
+                    "temperatura_c": float(r["temperatura_c"]) if r["temperatura_c"] is not None else None,
+                    "local": r["local"],
+                    "source": r["source"],
+                    "alert_status": r["alert_status"],
+                })
+            else:
+                items.append({
+                    "id": r[0],
+                    "silo_id": r[1],
+                    "recorded_at": _iso_str(r[2]),
+                    "volume_t": float(r[3]),
+                    "umidade_pct": float(r[4]),
+                    "temperatura_c": float(r[5]) if r[5] is not None else None,
+                    "local": r[6],
+                    "source": r[7],
+                    "alert_status": r[8],
+                })
+        return items
+
+    def upsert_erp_order(self, order: dict[str, Any]) -> dict[str, Any]:
+        ext_id = str(order["external_order_id"]).strip()
+        created_at = str(order.get("created_at") or datetime.now(timezone.utc).isoformat())
+        source_system = str(order.get("source_system") or "erp_webhook")
+        customer_name = str(order["customer_name"])
+        product_name = str(order["product_name"])
+        quantity_ton = float(order["quantity_ton"])
+        destino = str(order.get("destino") or "")
+        status = str(order.get("status") or "RECEIVED")
+        payload_dict = order.get("payload") if isinstance(order.get("payload"), dict) else {}
+        payload_json = json.dumps(payload_dict, ensure_ascii=False)
+        with closing(self._connect()) as conn:
+            with conn:
+                conn.execute(
+                    """
+                    INSERT INTO erp_orders (
+                        external_order_id, created_at, source_system, customer_name,
+                        product_name, quantity_ton, destino, status, payload_json
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    ON CONFLICT(external_order_id) DO UPDATE SET
+                        created_at = excluded.created_at,
+                        source_system = excluded.source_system,
+                        customer_name = excluded.customer_name,
+                        product_name = excluded.product_name,
+                        quantity_ton = excluded.quantity_ton,
+                        destino = excluded.destino,
+                        status = excluded.status,
+                        payload_json = excluded.payload_json
+                    """,
+                    (
+                        ext_id,
+                        created_at,
+                        source_system,
+                        customer_name,
+                        product_name,
+                        quantity_ton,
+                        destino,
+                        status,
+                        payload_json,
+                    ),
+                )
+        return {
+            "external_order_id": ext_id,
+            "created_at": created_at,
+            "source_system": source_system,
+            "customer_name": customer_name,
+            "product_name": product_name,
+            "quantity_ton": quantity_ton,
+            "destino": destino,
+            "status": status,
+            "payload": payload_dict,
+        }
+
+    def list_erp_orders(self, limit: int = 100) -> list[dict[str, Any]]:
+        safe_limit = max(1, min(limit, 500))
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                """
+                SELECT external_order_id, created_at, source_system, customer_name,
+                       product_name, quantity_ton, destino, status, payload_json
+                FROM erp_orders ORDER BY created_at DESC LIMIT %s
+                """,
+                (safe_limit,),
+            ).fetchall()
+        items: list[dict[str, Any]] = []
+        for r in rows:
+            if isinstance(r, dict):
+                items.append({
+                    "external_order_id": r["external_order_id"],
+                    "created_at": _iso_str(r["created_at"]),
+                    "source_system": r["source_system"],
+                    "customer_name": r["customer_name"],
+                    "product_name": r["product_name"],
+                    "quantity_ton": float(r["quantity_ton"]),
+                    "destino": r["destino"],
+                    "status": r["status"],
+                    "payload": _decode_json(r["payload_json"]),
+                })
+            else:
+                items.append({
+                    "external_order_id": r[0],
+                    "created_at": _iso_str(r[1]),
+                    "source_system": r[2],
+                    "customer_name": r[3],
+                    "product_name": r[4],
+                    "quantity_ton": float(r[5]),
+                    "destino": r[6],
+                    "status": r[7],
+                    "payload": _decode_json(r[8]),
                 })
         return items
 
