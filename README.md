@@ -72,3 +72,20 @@ These modules do not replace the existing [AgroLogistics demo MCP](./agrologisti
 - [AgroLOB MCP](./agrolob-mcp): commodity quote stub, crop estimate, weather stub, agricultural unit conversion, source-status resource and crop-margin prompt.
 - [Downloads MCP](./arquivos-baixados-mcp): sandboxed CSV/XLSX/PDF/JSON/TXT/XML listing, reading, search and explicitly confirmed organization.
 - [Complete setup, contracts, security and client configuration](./docs/MCP-SERVERS.md).
+
+## AgroLog Copilot & Gateway Unificado (Cenário B + Kit de Agentes)
+
+Os pacotes [agrolog-copilot](./agrolog-copilot), [agents](./agents), [agrochain-mcp](./agrochain-mcp) e [gateway](./gateway) unificam a camada de copiloto determinístico sobre os XMLs NF-e/CT-e com 5 skills (`SKILL.md`) e gate humano *fail-closed*:
+- **Parser XML seguro** (`extrair_documento_fiscal_xml` em `agrolog-mcp`): bloqueio de DTD/XXE, suporte a namespace SEFAZ e mascaramento de CNPJ/CPF/chave de acesso.
+- **Conectores públicos opcionais** (`consultar_ptax_bcb` e `consultar_clima_corredor`): *fail-closed* (nunca inventam cotação ou clima se offline).
+- **Orquestrador de Agentes + HumanGate** ([agents/orchestrator.py](./agents/orchestrator.py)): roteia as 5 skills, bloqueia ações com `commit_action=true` até aprovação humana explícita e grava trilha `SHA-256`.
+- **Gateway FastAPI unificado + UI local** ([gateway/main.py](./gateway/main.py)): expõe `/skills`, `/orchestrate`, `/approvals`, `/api/v1/dossier/run`, `/api/v1/mcp/invoke` e `/api/v1/ledger/verify`.
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -e ./agrolog-mcp -e ./agrolob-mcp -e ./arquivos-baixados-mcp -e ./agrolog-copilot
+.venv/bin/pip install -r gateway/requirements.txt pytest httpx
+.venv/bin/pytest -v
+.venv/bin/uvicorn gateway.main:app --host 127.0.0.1 --port 8000
+```
+

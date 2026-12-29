@@ -16,6 +16,7 @@ venv/
 
 # Generated artifacts
 agrochain-insights/outputs/
+agrolog-copilot/data/
 
 # OS / Editor
 .DS_Store

@@ -74,6 +74,8 @@ def test_external_junction_is_rejected_or_skipped(tmp_path):
     outside.mkdir()
     (outside / "secret.txt").write_text("private", encoding="utf-8")
     junction = tmp_path / "outside-link"
+    if not shutil.which("cmd"):
+        pytest.skip("Windows directory junction creation unavailable on this OS")
     result = subprocess.run(["cmd", "/c", "mklink", "/J", str(junction), str(outside)],
                             capture_output=True, text=True)
     if result.returncode != 0:

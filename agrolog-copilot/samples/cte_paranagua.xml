@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<cteProc xmlns="http://www.portalfiscal.inf.br/cte" versao="4.00">
+  <CTe>
+    <infCte Id="CTe41261211111111000199570010000089011000089012" versao="4.00">
+      <ide>
+        <nCT>8901</nCT>
+        <dhEmi>2026-12-28T10:00:00-03:00</dhEmi>
+        <xMunIni>Toledo</xMunIni>
+        <UFIni>PR</UFIni>
+        <xMunFim>Paranagua</xMunFim>
+        <UFFim>PR</UFFim>
+      </ide>
+      <vPrest>
+        <vTPrest>9310.00</vTPrest>
+      </vPrest>
+      <infCTeNorm>
+        <infCarga>
+          <vCarga>82080.00</vCarga>
+          <proPred>SOJA EM GRAO</proPred>
+          <infQ>
+            <cUnid>01</cUnid>
+            <tpMed>PESO BRUTO</tpMed>
+            <qCarga>38000.0000</qCarga>
+          </infQ>
+        </infCarga>
+        <infDoc>
+          <infNFe>
+            <chave>41261200000000000191550010000123451000123456</chave>
+          </infNFe>
+        </infDoc>
+      </infCTeNorm>
+    </infCte>
+  </CTe>
+</cteProc>

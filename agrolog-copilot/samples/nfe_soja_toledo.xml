@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00">
+  <NFe>
+    <infNFe Id="NFe41261200000000000191550010000123451000123456" versao="4.00">
+      <ide>
+        <nNF>12345</nNF>
+        <serie>1</serie>
+        <dhEmi>2026-12-28T09:15:00-03:00</dhEmi>
+      </ide>
+      <emit>
+        <CNPJ>12.345.678/0001-90</CNPJ>
+        <xNome>Cooperativa Oeste PR (Demo Ficticio)</xNome>
+        <enderEmit>
+          <xMun>Toledo</xMun>
+          <UF>PR</UF>
+        </enderEmit>
+      </emit>
+      <dest>
+        <CNPJ>98.765.432/0001-10</CNPJ>
+        <xNome>Terminal Exportacao Paranagua (Demo)</xNome>
+        <enderDest>
+          <xMun>Paranagua</xMun>
+          <UF>PR</UF>
+        </enderDest>
+      </dest>
+      <det nItem="1">
+        <prod>
+          <xProd>SOJA EM GRAO A GRANEL EXPORTACAO</xProd>
+          <NCM>12019000</NCM>
+          <uCom>KG</uCom>
+          <qCom>38000.00</qCom>
+          <vProd>82080.00</vProd>
+        </prod>
+      </det>
+      <total>
+        <ICMSTot>
+          <vNF>82080.00</vNF>
+        </ICMSTot>
+      </total>
+      <transp>
+        <vol>
+          <pesoL>37392.000</pesoL>
+          <pesoB>38000.000</pesoB>
+        </vol>
+      </transp>
+      <infAdic>
+        <infCpl>LOTE: EXP-2026-PR01 | Umidade: 15,2% | Impureza: 1,4% | NF-e ficticia para demonstracao tecnica.</infCpl>
+      </infAdic>
+    </infNFe>
+  </NFe>
+</nfeProc>

@@ -1,6 +1,8 @@
 import json,os
 from mcp.server.fastmcp import FastMCP
+from .connectors import consultar_clima_corredor as fetch_corridor_weather,consultar_ptax_bcb as fetch_ptax_bcb
 from .core import calcular_frete_porto as pure_freight,paridade_exportacao as pure_parity,registrar_romaneio_exportacao as pure_weighbill,checar_janela_embarque as pure_cutoff,TaxAuditRequest,auditar_tributacao_lote as pure_tax_audit
+from .xml_parser import extrair_documento_fiscal_xml as parse_fiscal_xml
 mcp=FastMCP("agrolog-mcp")
 TAX_ADAPTER=None  # Inject a TaxWorkbenchAdapter implementation during host startup.
 def configure_tax_adapter(adapter):
@@ -32,5 +34,17 @@ def checar_janela_embarque(lote_id:str,cutoff_iso:str,booking_confirmado:bool,do
 def auditar_tributacao_lote(lote_id:str,data_operacao_iso:str,regime:str,valor_brl:float):
     """Non-blocking shadow adapter; no tax is calculated here."""
     return pure_tax_audit(TaxAuditRequest(lote_id,data_operacao_iso,regime,valor_brl),TAX_ADAPTER)
+@mcp.tool()
+def extrair_documento_fiscal_xml(xml_content:str):
+    """Safely parse SEFAZ NF-e or CT-e XML with DTD/entity blocking and PII masking."""
+    return parse_fiscal_xml(xml_content)
+@mcp.tool()
+def consultar_ptax_bcb(data_iso:str|None=None):
+    """Fetch USD/BRL PTAX rate from Banco Central Olinda API; fail-closed if offline."""
+    return fetch_ptax_bcb(data_iso)
+@mcp.tool()
+def consultar_clima_corredor(regiao:str,dias:int=5):
+    """Fetch corridor precipitation forecast from Open-Meteo; fail-closed if offline."""
+    return fetch_corridor_weather(regiao,dias)
 def main(): mcp.run(transport=os.getenv("MCP_TRANSPORT","stdio"))
 if __name__=="__main__": main()

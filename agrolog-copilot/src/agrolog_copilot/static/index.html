@@ -1,0 +1,745 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AgroLog Copilot — Orquestrador MCP (Cenário B)</title>
+  <meta name="description" content="Camada de copiloto determinístico sobre NF-e/CT-e XML, sandbox segura, conectores públicos opcionais e ledger auditável SHA-256." />
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f6f8f7;
+      --surface: #ffffff;
+      --surface-alt: #eef2ef;
+      --border: #d0d8d3;
+      --text: #16221c;
+      --muted: #4b5d54;
+      --primary: #146c43;
+      --primary-hover: #0f5132;
+      --primary-text: #ffffff;
+      --warn-bg: #fff6db;
+      --warn-text: #7a4f01;
+      --warn-border: #e6c675;
+      --ok-bg: #e6f4ec;
+      --ok-text: #0f5132;
+      --ok-border: #9dd4b5;
+      --err-bg: #fdeaea;
+      --err-text: #842029;
+      --err-border: #f1aeb5;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --radius: 10px;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0f1512;
+        --surface: #17201b;
+        --surface-alt: #1f2b24;
+        --border: #2f4036;
+        --text: #e6efe9;
+        --muted: #9eb0a5;
+        --primary: #2ea06b;
+        --primary-hover: #3bb87e;
+        --primary-text: #09130d;
+        --warn-bg: #32270f;
+        --warn-text: #f5cc74;
+        --warn-border: #6c531b;
+        --ok-bg: #122d20;
+        --ok-text: #7be0ab;
+        --ok-border: #22543d;
+        --err-bg: #34161a;
+        --err-text: #f59ea5;
+        --err-border: #6c2830;
+      }
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .visually-hidden:where(:not(:focus-within, :active)) {
+      position: absolute !important;
+      clip-path: inset(50%) !important;
+      overflow: hidden !important;
+      width: 1px !important;
+      height: 1px !important;
+      margin: -1px !important;
+      padding: 0 !important;
+      border: 0 !important;
+      white-space: nowrap !important;
+    }
+    :where(button, input, select, textarea, a):focus-visible {
+      outline: 2px solid var(--primary);
+      outline-offset: 2px;
+    }
+    .container { max-width: 1180px; margin: 0 auto; padding: 1.25rem; display: grid; gap: 1rem; }
+    .panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.1rem; }
+    header.panel { display: grid; gap: 0.75rem; }
+    .header-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem; }
+    h1 { margin: 0; font-size: 1.35rem; }
+    h2 { margin: 0 0 0.35rem; font-size: 1.05rem; }
+    h3 { margin: 0 0 0.35rem; font-size: 0.92rem; }
+    p { margin: 0; color: var(--muted); font-size: 0.9rem; }
+    .badges { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+    .badge {
+      display: inline-flex; align-items: center; gap: 0.3rem;
+      padding: 0.2rem 0.6rem; border-radius: 999px;
+      font-size: 0.75rem; font-weight: 600;
+      border: 1px solid var(--border); background: var(--surface-alt); color: var(--text);
+    }
+    .badge-ok { background: var(--ok-bg); color: var(--ok-text); border-color: var(--ok-border); }
+    .badge-warn { background: var(--warn-bg); color: var(--warn-text); border-color: var(--warn-border); }
+    .badge-err { background: var(--err-bg); color: var(--err-text); border-color: var(--err-border); }
+
+    .tablist { display: flex; overflow-x: auto; gap: 0.25rem; border-top: 1px solid var(--border); padding-top: 0.5rem; }
+    .tab-btn {
+      position: relative; flex: none; min-height: 40px; padding: 0.5rem 0.9rem;
+      border: 0; background: transparent; color: var(--muted);
+      font-weight: 600; font-size: 0.88rem; cursor: pointer; border-radius: 6px 6px 0 0;
+    }
+    .tab-btn:hover { background: var(--surface-alt); color: var(--text); }
+    .tab-btn[aria-selected="true"] { color: var(--text); }
+    .tab-btn[aria-selected="true"]::after {
+      content: ""; position: absolute; inset: auto 0.4rem 0; border-bottom: 3px solid var(--primary);
+    }
+
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1rem; }
+    .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 0.75rem; }
+    .field { display: flex; flex-direction: column; gap: 0.25rem; }
+    label { font-size: 0.8rem; font-weight: 600; color: var(--text); }
+    input, select, textarea {
+      font: inherit; font-size: 0.9rem; min-height: 40px;
+      padding: 0.45rem 0.65rem; border-radius: 7px;
+      border: 1px solid var(--border); background: var(--bg); color: var(--text); width: 100%;
+    }
+    textarea { font-family: var(--mono); font-size: 0.8rem; min-height: 110px; }
+    .checkbox-row { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; }
+    .checkbox-row label { display: inline-flex; align-items: center; gap: 0.45rem; font-weight: 500; cursor: pointer; }
+    .checkbox-row input[type="checkbox"] { width: 18px; min-height: 18px; accent-color: var(--primary); }
+
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 0.4rem;
+      min-height: 40px; padding: 0.5rem 0.95rem; border-radius: 7px;
+      font-weight: 600; font-size: 0.88rem; cursor: pointer;
+      border: 1px solid var(--border); background: var(--surface-alt); color: var(--text);
+    }
+    .btn-primary { background: var(--primary); color: var(--primary-text); border-color: transparent; }
+    .btn-primary:hover { background: var(--primary-hover); }
+    .btn:disabled { opacity: 0.6; cursor: wait; }
+
+    .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0.65rem; }
+    .kpi { background: var(--surface-alt); border: 1px solid var(--border); border-radius: 8px; padding: 0.65rem 0.8rem; }
+    .kpi-label { font-size: 0.75rem; color: var(--muted); }
+    .kpi-val { font-size: 1.05rem; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: 0.15rem; }
+
+    pre.code {
+      margin: 0; padding: 0.8rem; border-radius: 8px;
+      background: var(--surface-alt); border: 1px solid var(--border);
+      font-family: var(--mono); font-size: 0.78rem; line-height: 1.45;
+      overflow-x: auto; white-space: pre-wrap; word-break: break-word;
+    }
+    .alerts { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.4rem; }
+    .alerts li {
+      padding: 0.45rem 0.7rem; border-radius: 7px; font-size: 0.83rem;
+      background: var(--warn-bg); color: var(--warn-text); border: 1px solid var(--warn-border);
+    }
+    .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 8px; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.82rem; text-align: left; }
+    th, td { padding: 0.55rem 0.75rem; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { background: var(--surface-alt); color: var(--muted); font-weight: 600; white-space: nowrap; }
+    tr:last-child td { border-bottom: 0; }
+    .mono { font-family: var(--mono); font-size: 0.78rem; }
+  </style>
+</head>
+<body>
+  <div id="live-announcer" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></div>
+  <div class="container">
+    <header class="panel">
+      <div class="header-top">
+        <div>
+          <h1>AgroLog Copilot — Cenário B</h1>
+          <p>Orquestrador MCP determinístico sobre NF-e/CT-e XML na sandbox, conectores públicos fail-closed e ledger auditável SHA-256.</p>
+        </div>
+        <div class="badges">
+          <span id="health-badge" class="badge">Conectando API...</span>
+          <span id="sandbox-badge" class="badge">Sandbox: —</span>
+          <span id="ledger-badge" class="badge">Ledger: —</span>
+        </div>
+      </div>
+      <nav aria-label="Navegação principal">
+        <div role="tablist" aria-label="Seções do AgroLog Copilot" class="tablist" id="main-tabs">
+          <button type="button" role="tab" id="tab-dossier" class="tab-btn" aria-selected="true" data-panel="panel-dossier">Dossiê de Exportação</button>
+          <button type="button" role="tab" id="tab-agents" class="tab-btn" aria-selected="false" tabindex="-1" data-panel="panel-agents">Agentes &amp; Gate Humano</button>
+          <button type="button" role="tab" id="tab-mcp" class="tab-btn" aria-selected="false" tabindex="-1" data-panel="panel-mcp">Console MCP Direto</button>
+          <button type="button" role="tab" id="tab-ledger" class="tab-btn" aria-selected="false" tabindex="-1" data-panel="panel-ledger">Ledger SHA-256</button>
+        </div>
+      </nav>
+    </header>
+
+    <main id="main-content">
+      <!-- PANEL 1: DOSSIÊ -->
+      <div id="panel-dossier" role="tabpanel" aria-labelledby="tab-dossier">
+        <div class="grid-2">
+          <section class="panel" aria-labelledby="dossier-form-heading">
+            <h2 id="dossier-form-heading">Executar Dossiê (Pipeline MCP Real)</h2>
+            <p style="margin-bottom:0.8rem">Lê os XMLs reais da sandbox, executa parser seguro, romaneio, frete, paridade FOB, janela, auditoria tributária shadow e grava hash no ledger.</p>
+            <form id="dossier-form" style="display:grid;gap:0.75rem">
+              <div class="form-grid">
+                <div class="field">
+                  <label for="d-lote">Lote ID</label>
+                  <input id="d-lote" name="lote_id" type="text" required value="EXP-2026-PR01" />
+                </div>
+                <div class="field">
+                  <label for="d-porto">Porto destino</label>
+                  <select id="d-porto" name="porto_id">
+                    <option value="paranagua">Paranaguá (PR)</option>
+                    <option value="santos">Santos (SP)</option>
+                    <option value="rio_grande">Rio Grande (RS)</option>
+                    <option value="itaqui">Itaqui (MA)</option>
+                    <option value="sao_francisco_do_sul">São Francisco do Sul (SC)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="d-nfe">NF-e XML (sandbox)</label>
+                  <select id="d-nfe" name="nfe_relative_path">
+                    <option value="">(nenhum)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="d-cte">CT-e XML (sandbox)</label>
+                  <select id="d-cte" name="cte_relative_path">
+                    <option value="">(nenhum)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="d-fob">FOB (USD / ton)</label>
+                  <input id="d-fob" name="fob_usd_tonelada" type="number" step="0.5" min="1" required value="435" />
+                </div>
+                <div class="field">
+                  <label for="d-fx">Câmbio manual (BRL/USD)</label>
+                  <input id="d-fx" name="cambio_brl_usd" type="number" step="0.01" min="0.1" value="5.65" />
+                </div>
+                <div class="field">
+                  <label for="d-pedagio">Pedágio (R$)</label>
+                  <input id="d-pedagio" name="pedagio_brl" type="number" step="10" min="0" value="460" />
+                </div>
+                <div class="field">
+                  <label for="d-estadia">Estadia (R$)</label>
+                  <input id="d-estadia" name="estadia_brl" type="number" step="10" min="0" value="0" />
+                </div>
+              </div>
+              <div class="checkbox-row">
+                <label><input id="d-booking" type="checkbox" checked /> Booking confirmado</label>
+                <label><input id="d-ptax" type="checkbox" /> Tentar PTAX BCB live</label>
+                <label><input id="d-weather" type="checkbox" /> Tentar Open-Meteo live</label>
+                <label><input id="d-ledger" type="checkbox" checked /> Gravar no Ledger SHA-256</label>
+              </div>
+              <div style="display:flex;flex-wrap:wrap;gap:0.5rem">
+                <button type="submit" id="btn-run-dossier" class="btn btn-primary">Gerar Dossiê Auditável</button>
+                <button type="button" id="btn-refresh-files" class="btn">Atualizar Sandbox</button>
+              </div>
+            </form>
+          </section>
+
+          <section class="panel" style="display:grid;gap:0.75rem;align-content:start">
+            <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0.5rem">
+              <h2>Resultado do Dossiê</h2>
+              <span id="dossier-review-badge" class="badge">Aguardando execução</span>
+            </div>
+            <div class="kpi-grid">
+              <div class="kpi"><div class="kpi-label">Peso Líquido</div><div id="kpi-peso" class="kpi-val">—</div></div>
+              <div class="kpi"><div class="kpi-label">Frete Total</div><div id="kpi-frete" class="kpi-val">—</div></div>
+              <div class="kpi"><div class="kpi-label">Paridade FOB</div><div id="kpi-paridade" class="kpi-val">—</div></div>
+              <div class="kpi"><div class="kpi-label">Janela Embarque</div><div id="kpi-janela" class="kpi-val">—</div></div>
+            </div>
+            <div id="dossier-alerts-wrap" hidden>
+              <h3>Alertas &amp; Pontos de Atenção</h3>
+              <ul id="dossier-alerts" class="alerts"></ul>
+            </div>
+            <div>
+              <h3>Passos Executados (Trace MCP)</h3>
+              <div class="table-wrap">
+                <table>
+                  <caption class="visually-hidden">Passos executados pelo orquestrador MCP</caption>
+                  <thead>
+                    <tr><th scope="col">#</th><th scope="col">Servidor</th><th scope="col">Tool</th><th scope="col">Status</th></tr>
+                  </thead>
+                  <tbody id="dossier-steps-tbody">
+                    <tr><td colspan="4" style="color:var(--muted)">Execute o dossiê para inspecionar cada etapa.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <details>
+              <summary style="cursor:pointer;font-size:0.85rem;font-weight:600">Ver JSON completo do dossiê</summary>
+              <pre id="dossier-json" class="code" style="margin-top:0.5rem">{}</pre>
+            </details>
+          </section>
+        </div>
+      </div>
+
+      <!-- PANEL 1B: AGENTES & GATE HUMANO -->
+      <div id="panel-agents" role="tabpanel" aria-labelledby="tab-agents" hidden>
+        <div class="grid-2">
+          <section class="panel" style="display:grid;gap:0.75rem;align-content:start">
+            <h2>Orquestrar Skill (Agentes &amp; Gate Humano)</h2>
+            <p>Dispara <span class="mono">POST /orchestrate</span> sobre as 5 skills em <span class="mono">agents/skills/</span>. Ações com <span class="mono">commit_action=true</span> ficam pendentes no gate humano fail-closed.</p>
+            <div id="agents-unavailable-banner" class="badge badge-warn" hidden>
+              Endpoints de agentes não encontrados nesta instância. Suba o Gateway unificado com: uvicorn gateway.main:app --host 127.0.0.1 --port 8000
+            </div>
+            <form id="agent-form" style="display:grid;gap:0.75rem">
+              <div class="form-grid">
+                <div class="field">
+                  <label for="a-skill">Skill</label>
+                  <select id="a-skill">
+                    <option value="">(auto-rotear por query)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="a-query">Consulta / intenção</label>
+                  <input id="a-query" type="text" value="registrar lote de soja Toledo/PR" />
+                </div>
+              </div>
+              <div class="field">
+                <label for="a-args">Argumentos (JSON)</label>
+                <textarea id="a-args">{"cultura":"Soja","origem":"Toledo/PR","peso_toneladas":40.0}</textarea>
+              </div>
+              <div class="checkbox-row">
+                <label><input id="a-commit" type="checkbox" checked /> Exigir commit (ativa HumanGate se human_gate=true)</label>
+              </div>
+              <div style="display:flex;gap:0.5rem;flex-wrap:wrap">
+                <button type="submit" class="btn btn-primary">Despachar Agente</button>
+                <button type="button" id="btn-refresh-approvals" class="btn">Atualizar Fila</button>
+              </div>
+            </form>
+            <pre id="agent-output" class="code">Aguardando despacho.</pre>
+          </section>
+
+          <section class="panel" style="display:grid;gap:0.75rem;align-content:start">
+            <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0.5rem">
+              <h2>Fila de Aprovações (HumanGate)</h2>
+              <span id="approvals-count-badge" class="badge">0 pendentes</span>
+            </div>
+            <div class="field" style="max-width:260px">
+              <label for="a-operator">Decisor (auditoria)</label>
+              <input id="a-operator" type="text" value="operador.agrolog" />
+            </div>
+            <div class="table-wrap">
+              <table>
+                <caption class="visually-hidden">Fila de aprovações humanas pendentes e decididas</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">ID</th>
+                    <th scope="col">Skill / MCP</th>
+                    <th scope="col">Status</th>
+                    <th scope="col">Ação</th>
+                  </tr>
+                </thead>
+                <tbody id="approvals-tbody">
+                  <tr><td colspan="4" style="color:var(--muted)">Nenhuma aprovação carregada.</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div>
+              <h3>Skills Carregadas</h3>
+              <ul id="skills-list" class="alerts" style="list-style:disc;padding-left:1.2rem"></ul>
+            </div>
+          </section>
+        </div>
+      </div>
+
+      <!-- PANEL 2: CONSOLE MCP -->
+      <div id="panel-mcp" role="tabpanel" aria-labelledby="tab-mcp" hidden>
+        <div class="grid-2">
+          <section class="panel">
+            <h2>Invocar Tool MCP (Allowlist Local)</h2>
+            <p style="margin-bottom:0.8rem">Despachante seguro <span class="mono">POST /api/v1/mcp/invoke</span> sobre os pacotes Python reais.</p>
+            <form id="mcp-form" style="display:grid;gap:0.75rem">
+              <div class="form-grid">
+                <div class="field">
+                  <label for="m-server">Servidor</label>
+                  <select id="m-server">
+                    <option value="agrolog-mcp">agrolog-mcp</option>
+                    <option value="agrolob-mcp">agrolob-mcp</option>
+                    <option value="arquivos-baixados-mcp">arquivos-baixados-mcp</option>
+                    <option value="agrochain-mcp">agrochain-mcp</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="m-tool">Tool</label>
+                  <select id="m-tool"></select>
+                </div>
+              </div>
+              <div class="field">
+                <label for="m-args">Argumentos (JSON)</label>
+                <textarea id="m-args">{}</textarea>
+              </div>
+              <button type="submit" class="btn btn-primary">Executar Tool</button>
+            </form>
+          </section>
+          <section class="panel" style="display:grid;gap:0.6rem;align-content:start">
+            <h2>Resposta JSON do Servidor MCP</h2>
+            <pre id="mcp-output" class="code">Selecione uma tool e clique em "Executar Tool".</pre>
+          </section>
+        </div>
+      </div>
+
+      <!-- PANEL 3: LEDGER -->
+      <div id="panel-ledger" role="tabpanel" aria-labelledby="tab-ledger" hidden>
+        <section class="panel" style="display:grid;gap:0.85rem">
+          <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0.5rem">
+            <div>
+              <h2>Ledger de Auditoria (SHA-256 JSONL)</h2>
+              <p>Persistência append-only encadeada para rastreabilidade dos dossiês gerados.</p>
+            </div>
+            <div style="display:flex;gap:0.5rem;flex-wrap:wrap">
+              <button type="button" id="btn-verify-ledger" class="btn btn-primary">Verificar Integridade SHA-256</button>
+              <button type="button" id="btn-reload-ledger" class="btn">Recarregar</button>
+            </div>
+          </div>
+          <div id="verify-status" class="badge">Clique em verificar para recomputar os hashes.</div>
+          <div class="table-wrap">
+            <table>
+              <caption class="visually-hidden">Blocos registrados no ledger SHA-256</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Bloco</th>
+                  <th scope="col">Lote</th>
+                  <th scope="col">Evento</th>
+                  <th scope="col">Resumo</th>
+                  <th scope="col">Hash SHA-256 / Prev</th>
+                </tr>
+              </thead>
+              <tbody id="ledger-tbody">
+                <tr><td colspan="5" style="color:var(--muted)">Nenhum bloco carregado.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <script>
+    (() => {
+      'use strict';
+      const $ = (s, r = document) => r.querySelector(s);
+      const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+      const fmtBRL = n => n == null ? '—' : new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(n);
+      const fmtKg = n => n == null ? '—' : `${new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 1 }).format(n)} kg`;
+      const announce = msg => {
+        const el = $('#live-announcer');
+        el.textContent = '';
+        requestAnimationFrame(() => { el.textContent = msg; });
+      };
+      const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[m]));
+
+      // Accessible Tabs
+      const tabs = $$('[role="tab"]', $('#main-tabs'));
+      tabs.forEach((tab, idx) => {
+        const activate = (t, focus = false) => {
+          tabs.forEach(item => {
+            const active = item === t;
+            item.setAttribute('aria-selected', String(active));
+            item.tabIndex = active ? 0 : -1;
+            const panel = document.getElementById(item.dataset.panel);
+            if (panel) panel.hidden = !active;
+          });
+          if (focus) t.focus();
+          if (t.id === 'tab-ledger') loadLedger();
+          if (t.id === 'tab-agents') loadAgentsAndApprovals();
+        };
+        tab.addEventListener('click', () => activate(tab));
+        tab.addEventListener('keydown', e => {
+          let next = null;
+          if (e.key === 'ArrowRight') next = tabs[(idx + 1) % tabs.length];
+          else if (e.key === 'ArrowLeft') next = tabs[(idx - 1 + tabs.length) % tabs.length];
+          else if (e.key === 'Home') next = tabs[0];
+          else if (e.key === 'End') next = tabs[tabs.length - 1];
+          if (next) { e.preventDefault(); activate(next, true); }
+        });
+      });
+
+      // MCP Catalog presets
+      const MCP_TOOLS = {
+        'agrolog-mcp': {
+          paridade_exportacao: { fob_usd_tonelada: 435, cambio_brl_usd: 5.65, custos_origem_brl_tonelada: 315 },
+          calcular_frete_porto: { peso_toneladas: 38, frete_brl: 9310, pedagio_brl: 460, estadia_brl: 0 },
+          registrar_romaneio_exportacao: { peso_bruto_kg: 38000, umidade_percentual: 15.2, impureza_percentual: 1.4 },
+          checar_janela_embarque: { cutoff_iso: '2027-01-15T18:00:00Z', booking_confirmado: true, documentos_pendentes: [] },
+          auditar_tributacao_lote: { lote_id: 'EXP-2026-PR01', data_operacao_iso: '2026-12-28', regime: 'cbs_ibs_ativo_revisar_tabela', valor_brl: 82080 },
+          consultar_ptax_bcb: { allow_live: false },
+          consultar_clima_corredor: { regiao: 'Paranaguá/PR', dias: 5, allow_live: false }
+        },
+        'agrolob-mcp': {
+          estimativa_safra: { area_ha: 450, produtividade_kg_ha: 3780, perdas_percentual: 4.5 },
+          converter_unidade_agro: { valor: 1000, unidade_origem: 'saca_60kg', unidade_destino: 't' },
+          cotacao_commodity: { commodity: 'soja', moeda: 'BRL' },
+          clima_regional: { regiao: 'Toledo/PR' }
+        },
+        'arquivos-baixados-mcp': {
+          listar_arquivos: { subpasta: '', limite: 50 },
+          ler_arquivo: { caminho_relativo: 'nfe_soja_toledo.xml' },
+          buscar_arquivos: { termo: 'SOJA', subpasta: '', limite: 20 },
+          organizar_arquivo: { caminho_relativo: 'nfe_soja_toledo.xml', acao: 'move', pasta_destino: 'AgroLog/Processados', confirmar: false }
+        },
+        'agrochain-mcp': {
+          simular_telemetria_iot: { talhao: 'Talhão Norte - Toledo/PR' },
+          estimar_perdas_pos_colheita: { volume_toneladas: 1000, taxa_perda_pct: 12.5, preco_tonelada_brl: 2200 },
+          registrar_lote_rastreavel: { cultura: 'Soja', origem: 'Toledo/PR', peso_toneladas: 40 },
+          verificar_lote: { lote_id: 'LOT-2026-001' }
+        }
+      };
+
+      function syncToolSelect() {
+        const srv = $('#m-server').value;
+        const tools = Object.keys(MCP_TOOLS[srv]);
+        $('#m-tool').innerHTML = tools.map(t => `<option value="${t}">${t}</option>`).join('');
+        $('#m-args').value = JSON.stringify(MCP_TOOLS[srv][tools[0]], null, 2);
+      }
+      $('#m-server').addEventListener('change', syncToolSelect);
+      $('#m-tool').addEventListener('change', () => {
+        const srv = $('#m-server').value;
+        const tool = $('#m-tool').value;
+        $('#m-args').value = JSON.stringify(MCP_TOOLS[srv][tool], null, 2);
+      });
+      syncToolSelect();
+
+      async function loadHealthAndFiles() {
+        try {
+          const [hRes, fRes] = await Promise.all([fetch('/health'), fetch('/api/v1/sandbox/files')]);
+          const h = await hRes.json();
+          const f = await fRes.json();
+          $('#health-badge').className = 'badge badge-ok';
+          $('#health-badge').textContent = `API Online v${h.version}`;
+          $('#sandbox-badge').textContent = `Sandbox: ${h.sandbox_files} arquivo(s)`;
+          $('#ledger-badge').textContent = `Ledger: ${h.ledger_blocks} bloco(s)`;
+
+          const xmlFiles = (f.files || []).filter(x => x.format === 'xml');
+          const opts = ['<option value="">(nenhum)</option>']
+            .concat(xmlFiles.map(x => `<option value="${esc(x.relative_path)}">${esc(x.relative_path)}</option>`))
+            .join('');
+          $('#d-nfe').innerHTML = opts;
+          $('#d-cte').innerHTML = opts;
+          const nfeSample = xmlFiles.find(x => x.name.toLowerCase().includes('nfe'));
+          const cteSample = xmlFiles.find(x => x.name.toLowerCase().includes('cte'));
+          if (nfeSample) $('#d-nfe').value = nfeSample.relative_path;
+          if (cteSample) $('#d-cte').value = cteSample.relative_path;
+        } catch (err) {
+          $('#health-badge').className = 'badge badge-err';
+          $('#health-badge').textContent = `Erro API: ${err.message}`;
+        }
+      }
+
+      $('#btn-refresh-files').addEventListener('click', loadHealthAndFiles);
+
+      $('#dossier-form').addEventListener('submit', async e => {
+        e.preventDefault();
+        const btn = $('#btn-run-dossier');
+        btn.disabled = true;
+        try {
+          const fxVal = $('#d-fx').value.trim();
+          const payload = {
+            lote_id: $('#d-lote').value.trim(),
+            porto_id: $('#d-porto').value,
+            nfe_relative_path: $('#d-nfe').value || null,
+            cte_relative_path: $('#d-cte').value || null,
+            fob_usd_tonelada: parseFloat($('#d-fob').value),
+            cambio_brl_usd: fxVal ? parseFloat(fxVal) : null,
+            pedagio_brl: parseFloat($('#d-pedagio').value || '0'),
+            estadia_brl: parseFloat($('#d-estadia').value || '0'),
+            booking_confirmado: $('#d-booking').checked,
+            use_live_ptax: $('#d-ptax').checked,
+            use_live_weather: $('#d-weather').checked,
+            registrar_no_ledger: $('#d-ledger').checked
+          };
+          const res = await fetch('/api/v1/dossier/run', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+
+          $('#kpi-peso').textContent = fmtKg(data.romaneio?.peso_liquido_kg);
+          $('#kpi-frete').textContent = fmtBRL(data.frete?.custo_total_brl);
+          $('#kpi-paridade').textContent = data.paridade_exportacao?.paridade_liquida_brl_saca != null
+            ? `${fmtBRL(data.paridade_exportacao.paridade_liquida_brl_saca)}/sc` : 'Sem câmbio';
+          $('#kpi-janela').textContent = data.janela_embarque?.status || '—';
+
+          const badge = $('#dossier-review-badge');
+          badge.className = data.human_approval_required ? 'badge badge-warn' : 'badge badge-ok';
+          badge.textContent = data.human_approval_required ? 'Revisão humana obrigatória' : 'Pronto';
+
+          const alerts = data.alerts || [];
+          $('#dossier-alerts-wrap').hidden = alerts.length === 0;
+          $('#dossier-alerts').innerHTML = alerts.map(a => `<li>${esc(a)}</li>`).join('');
+
+          $('#dossier-steps-tbody').innerHTML = (data.steps || []).map(st => `
+            <tr>
+              <td class="mono">${st.step}</td>
+              <td class="mono">${esc(st.server)}</td>
+              <td class="mono">${esc(st.tool)}</td>
+              <td><span class="badge ${st.status === 'ok' ? 'badge-ok' : 'badge-warn'}">${esc(st.status)}</span></td>
+            </tr>
+          `).join('');
+          $('#dossier-json').textContent = JSON.stringify(data, null, 2);
+          announce(`Dossiê ${data.lote_id} concluído com ${alerts.length} alerta(s).`);
+          loadHealthAndFiles();
+        } catch (err) {
+          $('#dossier-json').textContent = JSON.stringify({ error: err.message }, null, 2);
+          $('#dossier-review-badge').className = 'badge badge-err';
+          $('#dossier-review-badge').textContent = 'Erro na execução';
+          announce(`Erro ao gerar dossiê: ${err.message}`);
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      $('#mcp-form').addEventListener('submit', async e => {
+        e.preventDefault();
+        try {
+          const args = JSON.parse($('#m-args').value || '{}');
+          const res = await fetch('/api/v1/mcp/invoke', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ server: $('#m-server').value, tool: $('#m-tool').value, arguments: args })
+          });
+          const data = await res.json();
+          $('#mcp-output').textContent = JSON.stringify(data, null, 2);
+          announce(`Tool ${$('#m-tool').value} executada.`);
+        } catch (err) {
+          $('#mcp-output').textContent = JSON.stringify({ error: err.message }, null, 2);
+        }
+      });
+
+      async function loadLedger() {
+        const res = await fetch('/api/v1/ledger');
+        const data = await res.json();
+        const blocks = (data.blocks || []).slice().reverse();
+        if (!blocks.length) {
+          $('#ledger-tbody').innerHTML = '<tr><td colspan="5" style="color:var(--muted)">Nenhum bloco registrado ainda. Gere um dossiê na primeira aba.</td></tr>';
+          return;
+        }
+        $('#ledger-tbody').innerHTML = blocks.map(b => `
+          <tr>
+            <td class="mono">#${b.index}</td>
+            <td class="mono">${esc(b.lote_id)}</td>
+            <td>${esc(b.event_type)}</td>
+            <td class="mono">${esc(JSON.stringify(b.payload_summary))}</td>
+            <td class="mono">${esc(b.hash.slice(0, 14))}…<br><span style="color:var(--muted)">prev: ${esc(b.prev_hash.slice(0, 10))}…</span></td>
+          </tr>
+        `).join('');
+      }
+
+      $('#btn-reload-ledger').addEventListener('click', loadLedger);
+      $('#btn-verify-ledger').addEventListener('click', async () => {
+        const res = await fetch('/api/v1/ledger/verify');
+        const v = await res.json();
+        const el = $('#verify-status');
+        el.className = v.valid ? 'badge badge-ok' : 'badge badge-err';
+        el.textContent = v.valid
+          ? `Integridade OK — ${v.total_blocks} bloco(s) encadeado(s) validados`
+          : `Integridade quebrada no bloco #${v.broken_at_index}`;
+        announce(el.textContent);
+      });
+
+      // Agents & HumanGate
+      async function loadAgentsAndApprovals() {
+        const banner = $('#agents-unavailable-banner');
+        try {
+          const [sRes, aRes] = await Promise.all([fetch('/skills'), fetch('/approvals')]);
+          if (sRes.status === 404 || aRes.status === 404) {
+            banner.hidden = false;
+            return;
+          }
+          banner.hidden = true;
+          const sData = await sRes.json();
+          const aData = await aRes.json();
+          const skills = sData.skills || [];
+          const prevVal = $('#a-skill').value;
+          $('#a-skill').innerHTML = ['<option value="">(auto-rotear por query)</option>']
+            .concat(skills.map(sk => `<option value="${esc(sk.name)}">${esc(sk.name)} (${esc(sk.mcp_server)})</option>`))
+            .join('');
+          if (prevVal) $('#a-skill').value = prevVal;
+          $('#skills-list').innerHTML = skills.map(sk =>
+            `<li style="background:var(--surface-alt);color:var(--text);border-color:var(--border)"><strong>${esc(sk.name)}</strong> — ${esc(sk.description)} <span class="badge ${sk.human_gate ? 'badge-warn' : 'badge-ok'}">${sk.human_gate ? 'gate humano' : 'auto'}</span></li>`
+          ).join('');
+
+          const approvals = (aData.approvals || []).slice().reverse();
+          const pending = approvals.filter(a => a.status === 'PENDING').length;
+          $('#approvals-count-badge').className = pending > 0 ? 'badge badge-warn' : 'badge badge-ok';
+          $('#approvals-count-badge').textContent = `${pending} pendente(s)`;
+          if (!approvals.length) {
+            $('#approvals-tbody').innerHTML = '<tr><td colspan="4" style="color:var(--muted)">Nenhuma solicitação registrada.</td></tr>';
+            return;
+          }
+          $('#approvals-tbody').innerHTML = approvals.map(a => `
+            <tr>
+              <td class="mono">${esc(a.approval_id)}</td>
+              <td class="mono">${esc(a.skill)}<br><span style="color:var(--muted)">${esc(a.mcp_server)}</span></td>
+              <td><span class="badge ${a.status === 'APPROVED' ? 'badge-ok' : a.status === 'REJECTED' ? 'badge-err' : 'badge-warn'}">${esc(a.status)}</span></td>
+              <td>
+                ${a.status === 'PENDING'
+                  ? `<div style="display:flex;gap:0.3rem;flex-wrap:wrap">
+                       <button type="button" class="btn btn-primary" style="min-height:32px;padding:0.25rem 0.55rem;font-size:0.75rem" data-decide="approve" data-id="${esc(a.approval_id)}">Aprovar</button>
+                       <button type="button" class="btn" style="min-height:32px;padding:0.25rem 0.55rem;font-size:0.75rem" data-decide="reject" data-id="${esc(a.approval_id)}">Rejeitar</button>
+                     </div>`
+                  : `<span class="mono" style="color:var(--muted)">${esc(a.decided_by || '—')}</span>`}
+              </td>
+            </tr>
+          `).join('');
+          $$('[data-decide]', $('#approvals-tbody')).forEach(btn => {
+            btn.addEventListener('click', async () => {
+              const id = btn.dataset.id;
+              const action = btn.dataset.decide;
+              const operator = $('#a-operator').value.trim() || 'operador.agrolog';
+              const res = await fetch(`/approvals/${encodeURIComponent(id)}/${action}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ decided_by: operator, note: `Decidido via UI (${action})` })
+              });
+              const out = await res.json();
+              $('#agent-output').textContent = JSON.stringify(out, null, 2);
+              announce(`Solicitação ${id}: ${out.status || action}`);
+              loadAgentsAndApprovals();
+              loadHealthAndFiles();
+            });
+          });
+        } catch (err) {
+          $('#agent-output').textContent = JSON.stringify({ error: err.message }, null, 2);
+        }
+      }
+
+      $('#btn-refresh-approvals').addEventListener('click', loadAgentsAndApprovals);
+      $('#agent-form').addEventListener('submit', async e => {
+        e.preventDefault();
+        try {
+          const args = JSON.parse($('#a-args').value || '{}');
+          const res = await fetch('/orchestrate', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              skill_name: $('#a-skill').value || null,
+              query: $('#a-query').value.trim(),
+              arguments: args,
+              commit_action: $('#a-commit').checked
+            })
+          });
+          const data = await res.json();
+          $('#agent-output').textContent = JSON.stringify(data, null, 2);
+          announce(`Agente respondeu com status ${data.status || res.status}.`);
+          loadAgentsAndApprovals();
+          loadHealthAndFiles();
+        } catch (err) {
+          $('#agent-output').textContent = JSON.stringify({ error: err.message }, null, 2);
+        }
+      });
+
+      loadHealthAndFiles();
+    })();
+  </script>
+</body>
+</html>
