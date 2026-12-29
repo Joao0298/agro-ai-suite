@@ -1,9 +1,14 @@
 import json,os
 from mcp.server.fastmcp import FastMCP
+from .arbitrage import (
+    calcular_piso_minimo_antt as pure_antt_floor,
+    simular_arbitragem_multi_porto as pure_arbitrage,
+)
 from .connectors import consultar_clima_corredor as fetch_corridor_weather,consultar_ptax_bcb as fetch_ptax_bcb
 from .contracts import calcular_romaneio_contratual as pure_contract_weighbill
 from .core import calcular_frete_porto as pure_freight,paridade_exportacao as pure_parity,registrar_romaneio_exportacao as pure_weighbill,checar_janela_embarque as pure_cutoff,TaxAuditRequest,auditar_tributacao_lote as pure_tax_audit
 from .eudr import validar_conformidade_eudr as validate_eudr
+from .vrp_solver import solve_vrp_deterministic as pure_vrp_solve
 from .xml_parser import extrair_documento_fiscal_xml as parse_fiscal_xml
 mcp=FastMCP("agrolog-mcp")
 TAX_ADAPTER=None  # Inject a TaxWorkbenchAdapter implementation during host startup.
@@ -56,5 +61,17 @@ def consultar_clima_corredor(regiao:str,dias:int=5):
 def validar_conformidade_eudr(car_code:str,geojson_geometry:dict,area_ha_declarada:float|None=None,data_producao_iso:str|None=None,cultura:str="soja",lote_id:str="LOTE-EUDR",allow_live_satellite:bool=False):
     """Validate CAR format, GeoJSON (>4 ha polygon rule), and optional live INPE TerraBrasilis WFS check."""
     return validate_eudr(car_code,geojson_geometry,area_ha_declarada=area_ha_declarada,data_producao_iso=data_producao_iso,cultura=cultura,lote_id=lote_id,allow_live_satellite=allow_live_satellite)
+@mcp.tool()
+def calcular_piso_minimo_antt(distancia_km:float,eixos:int=9,retorno_vazio:bool=False):
+    """Calculate reference ANTT minimum freight floor (solid bulk)."""
+    return pure_antt_floor(distancia_km,eixos=eixos,retorno_vazio=retorno_vazio)
+@mcp.tool()
+def simular_arbitragem_multi_porto(origem:str,peso_bruto_kg:float,umidade_percentual:float,impureza_percentual:float,fob_usd_tonelada:float,cambio_brl_usd:float|None=None,eixos:int=9,contrato_perfil:str="padrao_exportacao_soja"):
+    """Compare net FOB parity across 5 Brazilian export ports with ANTT floor and sensitivity matrix."""
+    return pure_arbitrage(origem,peso_bruto_kg,umidade_percentual,impureza_percentual,fob_usd_tonelada,cambio_brl_usd,eixos=eixos,contrato_perfil=contrato_perfil)
+@mcp.tool()
+def otimizar_rotas_vrp(depot:dict,stops:list[dict],vehicle_capacity_ton:float=37.0,clima:str="bom",rain_days:int=0,eixos:int=9):
+    """Deterministic CVRPTW solver (Nearest Neighbor + 2-opt) with ANTT floor calculation."""
+    return pure_vrp_solve(depot,stops,vehicle_capacity_ton=vehicle_capacity_ton,clima=clima,rain_days=rain_days,eixos=eixos)
 def main(): mcp.run(transport=os.getenv("MCP_TRANSPORT","stdio"))
 if __name__=="__main__": main()

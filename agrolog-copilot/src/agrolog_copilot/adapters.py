@@ -191,12 +191,22 @@ def parse_mqtt_silo_payload(raw_payload: str | bytes | dict[str, Any]) -> dict[s
     }
 
 
-def get_adapters_status(sandbox: DownloadsSandbox, store: Any = None) -> dict[str, Any]:
+def get_adapters_status(
+    sandbox: DownloadsSandbox,
+    store: Any = None,
+    *,
+    tenant_id: str = "default",
+) -> dict[str, Any]:
     erp_local = FileDropERPAdapter(sandbox)
     silo_local = LocalSiloTelemetryAdapter()
-    ingested_readings = len(store.list_latest_silo_readings(limit=500)) if store is not None else 0
-    ingested_orders = len(store.list_erp_orders(limit=500)) if store is not None else 0
+    ingested_readings = (
+        len(store.list_latest_silo_readings(limit=500, tenant_id=tenant_id)) if store is not None else 0
+    )
+    ingested_orders = (
+        len(store.list_erp_orders(limit=500, tenant_id=tenant_id)) if store is not None else 0
+    )
     return {
+        "tenant_id": tenant_id,
         "erp": {
             "active": "erp_webhook" if ingested_orders > 0 else "file_drop_erp",
             "file_drop_orders_count": erp_local.fetch_orders()["count"],

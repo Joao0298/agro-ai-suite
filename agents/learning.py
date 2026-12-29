@@ -1,4 +1,4 @@
-"""Motor de aprendizado contínuo e feedback operacional do ecossistema AgroLog."""
+"""Motor de aprendizado contínuo e feedback operacional com isolamento multi-tenant."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from typing import Any
 
 
 class ContinuousLearningEngine:
-    """Registra execuções, decisões do HumanGate e recomendações evolutivas (SQLite ou memória)."""
+    """Registra execuções, decisões do HumanGate e recomendações evolutivas (SQLite/PostgreSQL ou memória)."""
 
     def __init__(self, store: Any = None) -> None:
         self.store = store
@@ -23,6 +23,7 @@ class ContinuousLearningEngine:
         alert_tags: list[str] | None = None,
         feedback_note: str = "",
         latency_ms: float = 0.0,
+        tenant_id: str = "default",
     ) -> dict[str, Any]:
         if self.store is not None:
             return self.store.record_learning_event(
@@ -32,9 +33,11 @@ class ContinuousLearningEngine:
                 alert_tags=alert_tags,
                 feedback_note=feedback_note,
                 latency_ms=latency_ms,
+                tenant_id=tenant_id,
             )
         event = {
             "id": len(self._memory_events) + 1,
+            "tenant_id": tenant_id,
             "timestamp_utc": datetime.now(timezone.utc).isoformat(),
             "skill": skill,
             "outcome": outcome,
@@ -46,13 +49,14 @@ class ContinuousLearningEngine:
         self._memory_events.append(event)
         return event
 
-    def list_events(self, limit: int = 200) -> list[dict[str, Any]]:
+    def list_events(self, limit: int = 200, *, tenant_id: str = "default") -> list[dict[str, Any]]:
         if self.store is not None:
-            return self.store.list_learning_events(limit=limit)
-        return list(reversed(self._memory_events[-limit:]))
+            return self.store.list_learning_events(limit=limit, tenant_id=tenant_id)
+        filtered = [e for e in self._memory_events if e.get("tenant_id", "default") == tenant_id]
+        return list(reversed(filtered[-limit:]))
 
-    def get_insights(self) -> dict[str, Any]:
-        events = self.list_events(limit=500)
+    def get_insights(self, *, tenant_id: str = "default") -> dict[str, Any]:
+        events = self.list_events(limit=500, tenant_id=tenant_id)
         total = len(events)
         outcomes = Counter(e["outcome"] for e in events)
         by_skill = Counter(e["skill"] for e in events)
@@ -89,6 +93,7 @@ class ContinuousLearningEngine:
             )
 
         return {
+            "tenant_id": tenant_id,
             "total_events": total,
             "outcomes": dict(outcomes),
             "skills_coverage": dict(by_skill),

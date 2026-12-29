@@ -115,6 +115,7 @@ class AgroLogOrchestrator:
         arguments: Optional[Dict[str, Any]] = None,
         commit_action: bool = False,
         requested_by: Optional[str] = None,
+        tenant_id: str = "default",
     ) -> Dict[str, Any]:
         resolved_name = skill_name or self.route_skill(query)
         if resolved_name not in self.skills:
@@ -133,32 +134,39 @@ class AgroLogOrchestrator:
                 arguments=args,
                 reason="Ação com efeito operacional/comercial requer aprovação humana explícita.",
                 requested_by=requested_by,
+                tenant_id=tenant_id,
             )
             self.learning_engine.record(
                 skill=skill.name,
                 outcome="AWAITING_APPROVAL",
                 actor=requested_by or "system",
+                tenant_id=tenant_id,
             )
             return {
                 "status": "AWAITING_APPROVAL",
                 "skill": skill.name,
                 "agent": skill.agent,
                 "mcp_server": skill.mcp_server,
+                "tenant_id": tenant_id,
                 "approval": asdict(req),
             }
 
         handler = self._tool_handlers[skill.name]
+        if skill.name == "agro-aprendizado-continuo":
+            args.setdefault("_tenant_id", tenant_id)
         result = handler(args)
         self.learning_engine.record(
             skill=skill.name,
             outcome="COMPLETED",
             actor=requested_by or "system",
+            tenant_id=tenant_id,
         )
         return {
             "status": "COMPLETED",
             "skill": skill.name,
             "agent": skill.agent,
             "mcp_server": skill.mcp_server,
+            "tenant_id": tenant_id,
             "simulated": True,
             "result": result,
         }
@@ -170,23 +178,31 @@ class AgroLogOrchestrator:
         note: str = "",
         *,
         enforce_segregation: bool = False,
+        tenant_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         req = self.gate.approve(
             approval_id,
             decided_by=decided_by,
             note=note,
             enforce_segregation=enforce_segregation,
+            tenant_id=tenant_id,
         )
+        effective_tenant = req.tenant_id or tenant_id or "default"
         handler = self._tool_handlers[req.skill]
-        result = handler(req.arguments)
+        exec_args = dict(req.arguments)
+        if req.skill == "agro-aprendizado-continuo":
+            exec_args.setdefault("_tenant_id", effective_tenant)
+        result = handler(exec_args)
         self.learning_engine.record(
             skill=req.skill,
             outcome="EXECUTED_AFTER_APPROVAL",
             actor=decided_by,
             feedback_note=note,
+            tenant_id=effective_tenant,
         )
         response: Dict[str, Any] = {
             "status": "EXECUTED_AFTER_APPROVAL",
+            "tenant_id": effective_tenant,
             "approval": asdict(req),
             "result": result,
         }
@@ -201,6 +217,7 @@ class AgroLogOrchestrator:
                 "human_approval_executed",
                 {
                     "approval_id": req.approval_id,
+                    "tenant_id": effective_tenant,
                     "decided_by": decided_by,
                     "skill": req.skill,
                     "mcp_server": req.mcp_server,
@@ -371,6 +388,7 @@ class AgroLogOrchestrator:
         )
 
     def _run_aprendizado_continuo(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        tenant_id = str(args.get("_tenant_id") or args.get("tenant_id") or "default")
         recorded_event: Optional[Dict[str, Any]] = None
         if args.get("feedback_note"):
             recorded_event = self.learning_engine.record(
@@ -379,8 +397,9 @@ class AgroLogOrchestrator:
                 actor=str(args.get("actor", "operator")),
                 alert_tags=args.get("alert_tags") or [],
                 feedback_note=str(args["feedback_note"]),
+                tenant_id=tenant_id,
             )
-        insights = self.learning_engine.get_insights()
+        insights = self.learning_engine.get_insights(tenant_id=tenant_id)
         if recorded_event is not None:
             return {
                 "committed": args.get("outcome") == "COMMITTED_PLAN",

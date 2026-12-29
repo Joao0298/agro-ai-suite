@@ -96,6 +96,14 @@ O ecossistema integra [agrolog-dashboard](./agrolog-dashboard) (React 19), [agro
 - **Upload Seguro de Piloto:** `POST /api/v1/sandbox/upload` (`.xml`, `.csv`, `.xlsx`) com bloqueio de *traversal*, limite de tamanho e validação anti-XXE antes de gravar em disco — disponível nas duas UIs.
 - **CLI de Piloto & Teste MCP Real:** execute `.venv/bin/python scripts/run_pilot_check.py --input-dir <pasta> --output-dir <saida>` para validar XMLs/planilhas reais e `pytest -v` (que agora valida `agrolog-mcp` e `agrologistics-mcp` via JSON-RPC `stdio` real).
 
+## AgroLog OS v3.0 — Tracks 1–5 (Enterprise, Campo, Arbitragem, EUDR & SaaS)
+
+- **Track 1 — WhatsApp & OCR Multimodal de Balança:** webhook `GET/POST /api/v1/channels/whatsapp/webhook` (Meta Cloud API com HMAC `X-Hub-Signature-256`, Evolution API e formato genérico) + `POST /api/v1/ai/ocr-weighbill` (Gemini multimodal no backend). Confiança `< 0.85` ou umidade `> 14%` abre aprovação automática no `HumanGate`.
+- **Track 2 — Arbitragem Multi-Porto & Piso ANTT:** `calcular_piso_minimo_antt` (coeficientes referenciais granel sólido — não consulta API live ANTT) e `simular_arbitragem_multi_porto` (`POST /api/v1/arbitrage/multi-port`) comparando os 5 portos com matriz de sensibilidade `3×3` (FX × FOB) e stress de frete `+10%`.
+- **Track 3 — Solver VRP Determinístico (CVRPTW + 2-opt):** `solve_vrp_deterministic` (`POST /api/v1/vrp/solve`) com Haversine × 1,28, capacidade, janelas temporais, clima/chuva (OLS) e piso ANTT; o LLM atua apenas na explicação executiva do plano.
+- **Track 4 — Fiscal SEFAZ Mod-11 & Pacote EUDR TRACES NT:** validação de chave 44 dígitos Mod-11, DV de CNPJ e CFOP/NCM agro em `xml_parser.py`, exportação de pacote pré-DDS (`GET /api/v1/dossier/{lote_id}/eudr-package` `.zip` com `manifest_traces_nt.json`, `geometry.geojson`, `dossier.json`, `dossier.html` e `SHA256SUMS.txt`) e mapa vetorial interativo `EudrGeoMap.tsx` (WGS84, pure SVG).
+- **Track 5 — Multi-Tenant SaaS & ROI Executivo:** migração [`migrations/003_multitenant_and_roi.sql`](./migrations/003_multitenant_and_roi.sql), isolamento por `tenant_id` (anti-spoofing quando `auth` está ativo) em `store.py`, `HumanGate`, `learning.py`, sandbox de arquivos e painel de ROI (`GET /api/v1/analytics/roi` e `GET /api/v1/analytics/roi/export?format=csv` — valores financeiros protegidos explicitamente indicativos).
+
 ```bash
 # Backend + Testes + Lint
 python3 -m venv .venv

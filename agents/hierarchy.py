@@ -49,7 +49,7 @@ class ResearchAgent:
     def __init__(self, learning_engine: ContinuousLearningEngine) -> None:
         self.learning_engine = learning_engine
 
-    def analyze(self, objective: str, context: dict[str, Any]) -> dict[str, Any]:
+    def analyze(self, objective: str, context: dict[str, Any], *, tenant_id: str = "default") -> dict[str, Any]:
         q = f"{objective} {context}".lower()
         matched_trends = [
             {"id": t["id"], "topic": t["topic"], "rule": t["rule"]}
@@ -64,7 +64,7 @@ class ResearchAgent:
                     "rule": GLOBAL_TRENDS_KNOWLEDGE[2]["rule"],
                 }
             ]
-        insights = self.learning_engine.get_insights()
+        insights = self.learning_engine.get_insights(tenant_id=tenant_id)
         return {
             "agent": "research_agent",
             "objective": objective,
@@ -159,6 +159,7 @@ class ValidatorCriticAgent:
         invariants: list[str],
         *,
         max_rounds: int = 3,
+        tenant_id: str = "default",
     ) -> dict[str, Any]:
         rounds: list[dict[str, Any]] = []
         alert_tags: list[str] = []
@@ -260,7 +261,10 @@ class ValidatorCriticAgent:
                         spec_args.setdefault("taxa_perda_pct", 16.5 if (umid is not None and float(umid) > 14.0) else 12.5)
                     try:
                         res = self.agent_orchestrator.dispatch(
-                            skill_name=skill, arguments=spec_args, commit_action=False
+                            skill_name=skill,
+                            arguments=spec_args,
+                            commit_action=False,
+                            tenant_id=tenant_id,
                         )
                         outputs[skill] = res["result"]
                     except Exception as exc:
@@ -312,12 +316,13 @@ class HierarchicalAgentSystem:
         commit_action: bool = False,
         requested_by: str = "system",
         max_rounds: int = 3,
+        tenant_id: str = "default",
     ) -> dict[str, Any]:
         started = time.perf_counter()
         args = dict(payload or {})
 
         # 1) Pesquisa (tendências + memória de aprendizado)
-        research = self.researcher.analyze(objective, args)
+        research = self.researcher.analyze(objective, args, tenant_id=tenant_id)
 
         # 2) Arquitetura (seleção de especialistas + invariantes)
         design = self.architect.design(research, args)
@@ -328,7 +333,10 @@ class HierarchicalAgentSystem:
             if skill in self.agent_orchestrator.skills:
                 try:
                     res = self.agent_orchestrator.dispatch(
-                        skill_name=skill, arguments=args, commit_action=False
+                        skill_name=skill,
+                        arguments=args,
+                        commit_action=False,
+                        tenant_id=tenant_id,
                     )
                     specialist_outputs[skill] = res["result"]
                 except Exception as exc:
@@ -336,7 +344,11 @@ class HierarchicalAgentSystem:
 
         # 4) Validador / Crítico com loop de re-chamada de especialista
         validation = self.critic.verify_and_iterate(
-            specialist_outputs, args, design["invariants"], max_rounds=max_rounds
+            specialist_outputs,
+            args,
+            design["invariants"],
+            max_rounds=max_rounds,
+            tenant_id=tenant_id,
         )
 
         # 5) Gate Humano se commit_action=True
@@ -365,6 +377,7 @@ class HierarchicalAgentSystem:
                 },
                 reason="Execução hierárquica com commit requer aprovação humana explícita.",
                 requested_by=requested_by,
+                tenant_id=tenant_id,
             )
             approval_record = asdict(req)
             final_status = "AWAITING_APPROVAL"
@@ -382,10 +395,12 @@ class HierarchicalAgentSystem:
                 f"rodadas={validation['total_rounds']}"
             ),
             latency_ms=latency_ms,
+            tenant_id=tenant_id,
         )
 
         return {
             "status": final_status,
+            "tenant_id": tenant_id,
             "objective": objective,
             "research": research,
             "architecture": design,
@@ -393,6 +408,6 @@ class HierarchicalAgentSystem:
             "validation": validation,
             "approval": approval_record,
             "learning_event": learning_event,
-            "learning_insights": self.learning_engine.get_insights(),
+            "learning_insights": self.learning_engine.get_insights(tenant_id=tenant_id),
             "latency_ms": latency_ms,
         }

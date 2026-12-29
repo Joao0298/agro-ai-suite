@@ -1,4 +1,4 @@
-"""Repositório persistente multi-backend (SQLite local e PostgreSQL/Supabase)."""
+"""Repositório persistente multi-backend e multi-tenant (SQLite local e PostgreSQL/Supabase)."""
 
 from __future__ import annotations
 
@@ -11,10 +11,15 @@ import sqlite3
 from typing import Any, Callable, Protocol
 
 
+def _norm_tenant(tenant_id: str | None) -> str:
+    val = (tenant_id or "").strip()
+    return val if val else "default"
+
+
 class StoreProtocol(Protocol):
-    def save_dossier(self, dossier: dict[str, Any]) -> None: ...
-    def get_latest_dossier(self, lote_id: str) -> dict[str, Any] | None: ...
-    def list_dossiers(self, limit: int = 50) -> list[dict[str, Any]]: ...
+    def save_dossier(self, dossier: dict[str, Any], *, tenant_id: str = "default") -> None: ...
+    def get_latest_dossier(self, lote_id: str, *, tenant_id: str = "default") -> dict[str, Any] | None: ...
+    def list_dossiers(self, limit: int = 50, *, tenant_id: str = "default") -> list[dict[str, Any]]: ...
     def record_learning_event(
         self,
         *,
@@ -24,12 +29,13 @@ class StoreProtocol(Protocol):
         alert_tags: list[str] | None = None,
         feedback_note: str = "",
         latency_ms: float = 0.0,
+        tenant_id: str = "default",
     ) -> dict[str, Any]: ...
-    def list_learning_events(self, limit: int = 200) -> list[dict[str, Any]]: ...
-    def record_silo_reading(self, reading: dict[str, Any]) -> dict[str, Any]: ...
-    def list_latest_silo_readings(self, limit: int = 50) -> list[dict[str, Any]]: ...
-    def upsert_erp_order(self, order: dict[str, Any]) -> dict[str, Any]: ...
-    def list_erp_orders(self, limit: int = 100) -> list[dict[str, Any]]: ...
+    def list_learning_events(self, limit: int = 200, *, tenant_id: str = "default") -> list[dict[str, Any]]: ...
+    def record_silo_reading(self, reading: dict[str, Any], *, tenant_id: str = "default") -> dict[str, Any]: ...
+    def list_latest_silo_readings(self, limit: int = 50, *, tenant_id: str = "default") -> list[dict[str, Any]]: ...
+    def upsert_erp_order(self, order: dict[str, Any], *, tenant_id: str = "default") -> dict[str, Any]: ...
+    def list_erp_orders(self, limit: int = 100, *, tenant_id: str = "default") -> list[dict[str, Any]]: ...
     def ping(self) -> bool: ...
 
 
@@ -56,8 +62,14 @@ def _is_postgres_dsn(dsn: str | None) -> bool:
     return lower.startswith("postgres://") or lower.startswith("postgresql://")
 
 
+def _ensure_sqlite_tenant_column(conn: sqlite3.Connection, table_name: str) -> None:
+    cols = {row[1] for row in conn.execute(f"PRAGMA table_info({table_name})").fetchall()}
+    if "tenant_id" not in cols:
+        conn.execute(f"ALTER TABLE {table_name} ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'default'")
+
+
 class SQLiteCopilotStore:
-    """Implementação SQLite para dossiês, aprendizado, telemetria IoT e pedidos ERP."""
+    """Implementação SQLite multi-tenant para dossiês, aprendizado, telemetria IoT e pedidos ERP."""
 
     backend_name = "sqlite"
 
@@ -78,6 +90,7 @@ class SQLiteCopilotStore:
                     """
                     CREATE TABLE IF NOT EXISTS dossiers (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        tenant_id TEXT NOT NULL DEFAULT 'default',
                         lote_id TEXT NOT NULL,
                         created_at TEXT NOT NULL,
                         porto_id TEXT,
@@ -91,6 +104,7 @@ class SQLiteCopilotStore:
                     """
                     CREATE TABLE IF NOT EXISTS learning_events (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        tenant_id TEXT NOT NULL DEFAULT 'default',
                         timestamp_utc TEXT NOT NULL,
                         skill TEXT NOT NULL,
                         outcome TEXT NOT NULL,
@@ -105,6 +119,7 @@ class SQLiteCopilotStore:
                     """
                     CREATE TABLE IF NOT EXISTS silo_telemetry_readings (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        tenant_id TEXT NOT NULL DEFAULT 'default',
                         silo_id TEXT NOT NULL,
                         recorded_at TEXT NOT NULL,
                         volume_t REAL NOT NULL,
@@ -120,6 +135,7 @@ class SQLiteCopilotStore:
                     """
                     CREATE TABLE IF NOT EXISTS erp_orders (
                         external_order_id TEXT PRIMARY KEY,
+                        tenant_id TEXT NOT NULL DEFAULT 'default',
                         created_at TEXT NOT NULL,
                         source_system TEXT NOT NULL,
                         customer_name TEXT NOT NULL,
@@ -131,10 +147,18 @@ class SQLiteCopilotStore:
                     )
                     """
                 )
+                for tbl in ("dossiers", "learning_events", "silo_telemetry_readings", "erp_orders"):
+                    _ensure_sqlite_tenant_column(conn, tbl)
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_dossiers_lote ON dossiers (lote_id)")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_dossiers_tenant_lote ON dossiers (tenant_id, lote_id)")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_learning_tenant_time ON learning_events (tenant_id, timestamp_utc DESC)")
                 conn.execute(
                     "CREATE INDEX IF NOT EXISTS idx_silo_telemetry_silo_time ON silo_telemetry_readings (silo_id, recorded_at DESC)"
                 )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_silo_telemetry_tenant_time ON silo_telemetry_readings (tenant_id, recorded_at DESC)"
+                )
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_erp_orders_tenant_time ON erp_orders (tenant_id, created_at DESC)")
 
     def ping(self) -> bool:
         try:
@@ -144,7 +168,8 @@ class SQLiteCopilotStore:
         except Exception:
             return False
 
-    def save_dossier(self, dossier: dict[str, Any]) -> None:
+    def save_dossier(self, dossier: dict[str, Any], *, tenant_id: str = "default") -> None:
+        tid = _norm_tenant(tenant_id)
         lote_id = str(dossier.get("lote_id", "UNKNOWN"))
         created_at = datetime.now(timezone.utc).isoformat()
         porto_id = (dossier.get("porto") or {}).get("id")
@@ -154,32 +179,35 @@ class SQLiteCopilotStore:
             with conn:
                 conn.execute(
                     """
-                    INSERT INTO dossiers (lote_id, created_at, porto_id, ledger_hash, human_approval_required, payload_json)
-                    VALUES (?, ?, ?, ?, ?, ?)
+                    INSERT INTO dossiers (tenant_id, lote_id, created_at, porto_id, ledger_hash, human_approval_required, payload_json)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (lote_id, created_at, porto_id, ledger_hash, human_req, json.dumps(dossier, ensure_ascii=False)),
+                    (tid, lote_id, created_at, porto_id, ledger_hash, human_req, json.dumps(dossier, ensure_ascii=False)),
                 )
 
-    def get_latest_dossier(self, lote_id: str) -> dict[str, Any] | None:
+    def get_latest_dossier(self, lote_id: str, *, tenant_id: str = "default") -> dict[str, Any] | None:
+        tid = _norm_tenant(tenant_id)
         with closing(self._connect()) as conn:
             row = conn.execute(
-                "SELECT payload_json FROM dossiers WHERE lote_id = ? ORDER BY id DESC LIMIT 1",
-                (lote_id,),
+                "SELECT payload_json FROM dossiers WHERE tenant_id = ? AND lote_id = ? ORDER BY id DESC LIMIT 1",
+                (tid, lote_id),
             ).fetchone()
         return json.loads(row["payload_json"]) if row is not None else None
 
-    def list_dossiers(self, limit: int = 50) -> list[dict[str, Any]]:
+    def list_dossiers(self, limit: int = 50, *, tenant_id: str = "default") -> list[dict[str, Any]]:
+        tid = _norm_tenant(tenant_id)
         with closing(self._connect()) as conn:
             rows = conn.execute(
                 """
-                SELECT id, lote_id, created_at, porto_id, ledger_hash, human_approval_required
-                FROM dossiers ORDER BY id DESC LIMIT ?
+                SELECT id, tenant_id, lote_id, created_at, porto_id, ledger_hash, human_approval_required
+                FROM dossiers WHERE tenant_id = ? ORDER BY id DESC LIMIT ?
                 """,
-                (max(1, min(limit, 500)),),
+                (tid, max(1, min(limit, 500))),
             ).fetchall()
         return [
             {
                 "id": r["id"],
+                "tenant_id": r["tenant_id"],
                 "lote_id": r["lote_id"],
                 "created_at": r["created_at"],
                 "porto_id": r["porto_id"],
@@ -198,21 +226,24 @@ class SQLiteCopilotStore:
         alert_tags: list[str] | None = None,
         feedback_note: str = "",
         latency_ms: float = 0.0,
+        tenant_id: str = "default",
     ) -> dict[str, Any]:
+        tid = _norm_tenant(tenant_id)
         ts = datetime.now(timezone.utc).isoformat()
         tags = list(alert_tags or [])
         with closing(self._connect()) as conn:
             with conn:
                 cur = conn.execute(
                     """
-                    INSERT INTO learning_events (timestamp_utc, skill, outcome, actor, alert_tags_json, feedback_note, latency_ms)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO learning_events (tenant_id, timestamp_utc, skill, outcome, actor, alert_tags_json, feedback_note, latency_ms)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (ts, skill, outcome, actor, json.dumps(tags, ensure_ascii=False), feedback_note, float(latency_ms)),
+                    (tid, ts, skill, outcome, actor, json.dumps(tags, ensure_ascii=False), feedback_note, float(latency_ms)),
                 )
                 event_id = cur.lastrowid
         return {
             "id": event_id,
+            "tenant_id": tid,
             "timestamp_utc": ts,
             "skill": skill,
             "outcome": outcome,
@@ -222,15 +253,17 @@ class SQLiteCopilotStore:
             "latency_ms": float(latency_ms),
         }
 
-    def list_learning_events(self, limit: int = 200) -> list[dict[str, Any]]:
+    def list_learning_events(self, limit: int = 200, *, tenant_id: str = "default") -> list[dict[str, Any]]:
+        tid = _norm_tenant(tenant_id)
         with closing(self._connect()) as conn:
             rows = conn.execute(
-                "SELECT * FROM learning_events ORDER BY id DESC LIMIT ?",
-                (max(1, min(limit, 1000)),),
+                "SELECT * FROM learning_events WHERE tenant_id = ? ORDER BY id DESC LIMIT ?",
+                (tid, max(1, min(limit, 1000))),
             ).fetchall()
         return [
             {
                 "id": r["id"],
+                "tenant_id": r["tenant_id"],
                 "timestamp_utc": r["timestamp_utc"],
                 "skill": r["skill"],
                 "outcome": r["outcome"],
@@ -242,7 +275,8 @@ class SQLiteCopilotStore:
             for r in rows
         ]
 
-    def record_silo_reading(self, reading: dict[str, Any]) -> dict[str, Any]:
+    def record_silo_reading(self, reading: dict[str, Any], *, tenant_id: str = "default") -> dict[str, Any]:
+        tid = _norm_tenant(tenant_id)
         recorded_at = str(reading.get("recorded_at") or datetime.now(timezone.utc).isoformat())
         silo_id = str(reading["silo_id"])
         volume_t = float(reading["volume_t"])
@@ -256,14 +290,15 @@ class SQLiteCopilotStore:
                 cur = conn.execute(
                     """
                     INSERT INTO silo_telemetry_readings (
-                        silo_id, recorded_at, volume_t, umidade_pct, temperatura_c, local, source, alert_status
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        tenant_id, silo_id, recorded_at, volume_t, umidade_pct, temperatura_c, local, source, alert_status
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (silo_id, recorded_at, volume_t, umidade_pct, temperatura_c, local, source, alert_status),
+                    (tid, silo_id, recorded_at, volume_t, umidade_pct, temperatura_c, local, source, alert_status),
                 )
                 row_id = cur.lastrowid
         return {
             "id": row_id,
+            "tenant_id": tid,
             "silo_id": silo_id,
             "recorded_at": recorded_at,
             "volume_t": volume_t,
@@ -274,19 +309,21 @@ class SQLiteCopilotStore:
             "alert_status": alert_status,
         }
 
-    def list_latest_silo_readings(self, limit: int = 50) -> list[dict[str, Any]]:
+    def list_latest_silo_readings(self, limit: int = 50, *, tenant_id: str = "default") -> list[dict[str, Any]]:
+        tid = _norm_tenant(tenant_id)
         safe_limit = max(1, min(limit, 500))
         with closing(self._connect()) as conn:
             rows = conn.execute(
                 """
-                SELECT id, silo_id, recorded_at, volume_t, umidade_pct, temperatura_c, local, source, alert_status
-                FROM silo_telemetry_readings ORDER BY id DESC LIMIT ?
+                SELECT id, tenant_id, silo_id, recorded_at, volume_t, umidade_pct, temperatura_c, local, source, alert_status
+                FROM silo_telemetry_readings WHERE tenant_id = ? ORDER BY id DESC LIMIT ?
                 """,
-                (safe_limit,),
+                (tid, safe_limit),
             ).fetchall()
         return [
             {
                 "id": r["id"],
+                "tenant_id": r["tenant_id"],
                 "silo_id": r["silo_id"],
                 "recorded_at": r["recorded_at"],
                 "volume_t": r["volume_t"],
@@ -299,7 +336,8 @@ class SQLiteCopilotStore:
             for r in rows
         ]
 
-    def upsert_erp_order(self, order: dict[str, Any]) -> dict[str, Any]:
+    def upsert_erp_order(self, order: dict[str, Any], *, tenant_id: str = "default") -> dict[str, Any]:
+        tid = _norm_tenant(tenant_id)
         ext_id = str(order["external_order_id"]).strip()
         created_at = str(order.get("created_at") or datetime.now(timezone.utc).isoformat())
         source_system = str(order.get("source_system") or "erp_webhook")
@@ -312,12 +350,20 @@ class SQLiteCopilotStore:
         payload_json = json.dumps(payload_dict, ensure_ascii=False)
         with closing(self._connect()) as conn:
             with conn:
+                existing = conn.execute(
+                    "SELECT tenant_id FROM erp_orders WHERE external_order_id = ?",
+                    (ext_id,),
+                ).fetchone()
+                if existing is not None and _norm_tenant(existing["tenant_id"]) != tid:
+                    raise PermissionError(
+                        f"Isolamento multi-tenant: pedido '{ext_id}' pertence a outro tenant"
+                    )
                 conn.execute(
                     """
                     INSERT INTO erp_orders (
-                        external_order_id, created_at, source_system, customer_name,
+                        external_order_id, tenant_id, created_at, source_system, customer_name,
                         product_name, quantity_ton, destino, status, payload_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(external_order_id) DO UPDATE SET
                         created_at = excluded.created_at,
                         source_system = excluded.source_system,
@@ -330,6 +376,7 @@ class SQLiteCopilotStore:
                     """,
                     (
                         ext_id,
+                        tid,
                         created_at,
                         source_system,
                         customer_name,
@@ -342,6 +389,7 @@ class SQLiteCopilotStore:
                 )
         return {
             "external_order_id": ext_id,
+            "tenant_id": tid,
             "created_at": created_at,
             "source_system": source_system,
             "customer_name": customer_name,
@@ -352,20 +400,22 @@ class SQLiteCopilotStore:
             "payload": payload_dict,
         }
 
-    def list_erp_orders(self, limit: int = 100) -> list[dict[str, Any]]:
+    def list_erp_orders(self, limit: int = 100, *, tenant_id: str = "default") -> list[dict[str, Any]]:
+        tid = _norm_tenant(tenant_id)
         safe_limit = max(1, min(limit, 500))
         with closing(self._connect()) as conn:
             rows = conn.execute(
                 """
-                SELECT external_order_id, created_at, source_system, customer_name,
+                SELECT external_order_id, tenant_id, created_at, source_system, customer_name,
                        product_name, quantity_ton, destino, status, payload_json
-                FROM erp_orders ORDER BY created_at DESC LIMIT ?
+                FROM erp_orders WHERE tenant_id = ? ORDER BY created_at DESC LIMIT ?
                 """,
-                (safe_limit,),
+                (tid, safe_limit),
             ).fetchall()
         return [
             {
                 "external_order_id": r["external_order_id"],
+                "tenant_id": r["tenant_id"],
                 "created_at": r["created_at"],
                 "source_system": r["source_system"],
                 "customer_name": r["customer_name"],
@@ -380,7 +430,7 @@ class SQLiteCopilotStore:
 
 
 class PostgresCopilotStore:
-    """Implementação PostgreSQL/Supabase para dossiês, aprendizado, telemetria IoT e pedidos ERP."""
+    """Implementação PostgreSQL/Supabase multi-tenant para dossiês, aprendizado, telemetria IoT e pedidos ERP."""
 
     backend_name = "postgres"
 
@@ -408,6 +458,7 @@ class PostgresCopilotStore:
                     """
                     CREATE TABLE IF NOT EXISTS dossiers (
                         id BIGSERIAL PRIMARY KEY,
+                        tenant_id TEXT NOT NULL DEFAULT 'default',
                         lote_id TEXT NOT NULL,
                         created_at TIMESTAMPTZ NOT NULL,
                         porto_id TEXT,
@@ -421,6 +472,7 @@ class PostgresCopilotStore:
                     """
                     CREATE TABLE IF NOT EXISTS learning_events (
                         id BIGSERIAL PRIMARY KEY,
+                        tenant_id TEXT NOT NULL DEFAULT 'default',
                         timestamp_utc TIMESTAMPTZ NOT NULL,
                         skill TEXT NOT NULL,
                         outcome TEXT NOT NULL,
@@ -435,6 +487,7 @@ class PostgresCopilotStore:
                     """
                     CREATE TABLE IF NOT EXISTS silo_telemetry_readings (
                         id BIGSERIAL PRIMARY KEY,
+                        tenant_id TEXT NOT NULL DEFAULT 'default',
                         silo_id TEXT NOT NULL,
                         recorded_at TIMESTAMPTZ NOT NULL,
                         volume_t DOUBLE PRECISION NOT NULL,
@@ -450,6 +503,7 @@ class PostgresCopilotStore:
                     """
                     CREATE TABLE IF NOT EXISTS erp_orders (
                         external_order_id TEXT PRIMARY KEY,
+                        tenant_id TEXT NOT NULL DEFAULT 'default',
                         created_at TIMESTAMPTZ NOT NULL,
                         source_system TEXT NOT NULL,
                         customer_name TEXT NOT NULL,
@@ -462,9 +516,15 @@ class PostgresCopilotStore:
                     """
                 )
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_dossiers_lote_id ON dossiers (lote_id)")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_dossiers_tenant_lote ON dossiers (tenant_id, lote_id)")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_learning_tenant_time ON learning_events (tenant_id, timestamp_utc DESC)")
                 conn.execute(
                     "CREATE INDEX IF NOT EXISTS idx_silo_telemetry_silo_time ON silo_telemetry_readings (silo_id, recorded_at DESC)"
                 )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_silo_telemetry_tenant_time ON silo_telemetry_readings (tenant_id, recorded_at DESC)"
+                )
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_erp_orders_tenant_time ON erp_orders (tenant_id, created_at DESC)")
 
     def ping(self) -> bool:
         try:
@@ -478,7 +538,8 @@ class PostgresCopilotStore:
         except Exception:
             return False
 
-    def save_dossier(self, dossier: dict[str, Any]) -> None:
+    def save_dossier(self, dossier: dict[str, Any], *, tenant_id: str = "default") -> None:
+        tid = _norm_tenant(tenant_id)
         lote_id = str(dossier.get("lote_id", "UNKNOWN"))
         created_at = datetime.now(timezone.utc).isoformat()
         porto_id = (dossier.get("porto") or {}).get("id")
@@ -489,38 +550,41 @@ class PostgresCopilotStore:
             with conn:
                 conn.execute(
                     """
-                    INSERT INTO dossiers (lote_id, created_at, porto_id, ledger_hash, human_approval_required, payload_json)
-                    VALUES (%s, %s, %s, %s, %s, %s)
+                    INSERT INTO dossiers (tenant_id, lote_id, created_at, porto_id, ledger_hash, human_approval_required, payload_json)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s)
                     """,
-                    (lote_id, created_at, porto_id, ledger_hash, human_req, payload),
+                    (tid, lote_id, created_at, porto_id, ledger_hash, human_req, payload),
                 )
 
-    def get_latest_dossier(self, lote_id: str) -> dict[str, Any] | None:
+    def get_latest_dossier(self, lote_id: str, *, tenant_id: str = "default") -> dict[str, Any] | None:
+        tid = _norm_tenant(tenant_id)
         with closing(self._connect()) as conn:
             row = conn.execute(
-                "SELECT payload_json FROM dossiers WHERE lote_id = %s ORDER BY id DESC LIMIT 1",
-                (lote_id,),
+                "SELECT payload_json FROM dossiers WHERE tenant_id = %s AND lote_id = %s ORDER BY id DESC LIMIT 1",
+                (tid, lote_id),
             ).fetchone()
         if row is None:
             return None
         raw = row["payload_json"] if isinstance(row, dict) else row[0]
         return _decode_json(raw)
 
-    def list_dossiers(self, limit: int = 50) -> list[dict[str, Any]]:
+    def list_dossiers(self, limit: int = 50, *, tenant_id: str = "default") -> list[dict[str, Any]]:
+        tid = _norm_tenant(tenant_id)
         safe_limit = max(1, min(limit, 500))
         with closing(self._connect()) as conn:
             rows = conn.execute(
                 """
-                SELECT id, lote_id, created_at, porto_id, ledger_hash, human_approval_required
-                FROM dossiers ORDER BY id DESC LIMIT %s
+                SELECT id, tenant_id, lote_id, created_at, porto_id, ledger_hash, human_approval_required
+                FROM dossiers WHERE tenant_id = %s ORDER BY id DESC LIMIT %s
                 """,
-                (safe_limit,),
+                (tid, safe_limit),
             ).fetchall()
         items: list[dict[str, Any]] = []
         for r in rows:
             if isinstance(r, dict):
                 items.append({
                     "id": r["id"],
+                    "tenant_id": r["tenant_id"],
                     "lote_id": r["lote_id"],
                     "created_at": _iso_str(r["created_at"]),
                     "porto_id": r["porto_id"],
@@ -530,11 +594,12 @@ class PostgresCopilotStore:
             else:
                 items.append({
                     "id": r[0],
-                    "lote_id": r[1],
-                    "created_at": _iso_str(r[2]),
-                    "porto_id": r[3],
-                    "ledger_hash": r[4],
-                    "human_approval_required": bool(r[5]),
+                    "tenant_id": r[1],
+                    "lote_id": r[2],
+                    "created_at": _iso_str(r[3]),
+                    "porto_id": r[4],
+                    "ledger_hash": r[5],
+                    "human_approval_required": bool(r[6]),
                 })
         return items
 
@@ -547,22 +612,25 @@ class PostgresCopilotStore:
         alert_tags: list[str] | None = None,
         feedback_note: str = "",
         latency_ms: float = 0.0,
+        tenant_id: str = "default",
     ) -> dict[str, Any]:
+        tid = _norm_tenant(tenant_id)
         ts = datetime.now(timezone.utc).isoformat()
         tags = list(alert_tags or [])
         with closing(self._connect()) as conn:
             with conn:
                 row = conn.execute(
                     """
-                    INSERT INTO learning_events (timestamp_utc, skill, outcome, actor, alert_tags_json, feedback_note, latency_ms)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s)
+                    INSERT INTO learning_events (tenant_id, timestamp_utc, skill, outcome, actor, alert_tags_json, feedback_note, latency_ms)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                     RETURNING id
                     """,
-                    (ts, skill, outcome, actor, json.dumps(tags, ensure_ascii=False), feedback_note, float(latency_ms)),
+                    (tid, ts, skill, outcome, actor, json.dumps(tags, ensure_ascii=False), feedback_note, float(latency_ms)),
                 ).fetchone()
                 event_id = row["id"] if isinstance(row, dict) else row[0]
         return {
             "id": event_id,
+            "tenant_id": tid,
             "timestamp_utc": ts,
             "skill": skill,
             "outcome": outcome,
@@ -572,21 +640,23 @@ class PostgresCopilotStore:
             "latency_ms": float(latency_ms),
         }
 
-    def list_learning_events(self, limit: int = 200) -> list[dict[str, Any]]:
+    def list_learning_events(self, limit: int = 200, *, tenant_id: str = "default") -> list[dict[str, Any]]:
+        tid = _norm_tenant(tenant_id)
         safe_limit = max(1, min(limit, 1000))
         with closing(self._connect()) as conn:
             rows = conn.execute(
                 """
-                SELECT id, timestamp_utc, skill, outcome, actor, alert_tags_json, feedback_note, latency_ms
-                FROM learning_events ORDER BY id DESC LIMIT %s
+                SELECT id, tenant_id, timestamp_utc, skill, outcome, actor, alert_tags_json, feedback_note, latency_ms
+                FROM learning_events WHERE tenant_id = %s ORDER BY id DESC LIMIT %s
                 """,
-                (safe_limit,),
+                (tid, safe_limit),
             ).fetchall()
         items: list[dict[str, Any]] = []
         for r in rows:
             if isinstance(r, dict):
                 items.append({
                     "id": r["id"],
+                    "tenant_id": r["tenant_id"],
                     "timestamp_utc": _iso_str(r["timestamp_utc"]),
                     "skill": r["skill"],
                     "outcome": r["outcome"],
@@ -598,17 +668,19 @@ class PostgresCopilotStore:
             else:
                 items.append({
                     "id": r[0],
-                    "timestamp_utc": _iso_str(r[1]),
-                    "skill": r[2],
-                    "outcome": r[3],
-                    "actor": r[4],
-                    "alert_tags": _decode_json(r[5]),
-                    "feedback_note": r[6],
-                    "latency_ms": float(r[7]),
+                    "tenant_id": r[1],
+                    "timestamp_utc": _iso_str(r[2]),
+                    "skill": r[3],
+                    "outcome": r[4],
+                    "actor": r[5],
+                    "alert_tags": _decode_json(r[6]),
+                    "feedback_note": r[7],
+                    "latency_ms": float(r[8]),
                 })
         return items
 
-    def record_silo_reading(self, reading: dict[str, Any]) -> dict[str, Any]:
+    def record_silo_reading(self, reading: dict[str, Any], *, tenant_id: str = "default") -> dict[str, Any]:
+        tid = _norm_tenant(tenant_id)
         recorded_at = str(reading.get("recorded_at") or datetime.now(timezone.utc).isoformat())
         silo_id = str(reading["silo_id"])
         volume_t = float(reading["volume_t"])
@@ -622,15 +694,16 @@ class PostgresCopilotStore:
                 row = conn.execute(
                     """
                     INSERT INTO silo_telemetry_readings (
-                        silo_id, recorded_at, volume_t, umidade_pct, temperatura_c, local, source, alert_status
-                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                        tenant_id, silo_id, recorded_at, volume_t, umidade_pct, temperatura_c, local, source, alert_status
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
                     RETURNING id
                     """,
-                    (silo_id, recorded_at, volume_t, umidade_pct, temperatura_c, local, source, alert_status),
+                    (tid, silo_id, recorded_at, volume_t, umidade_pct, temperatura_c, local, source, alert_status),
                 ).fetchone()
                 row_id = row["id"] if isinstance(row, dict) else row[0]
         return {
             "id": row_id,
+            "tenant_id": tid,
             "silo_id": silo_id,
             "recorded_at": recorded_at,
             "volume_t": volume_t,
@@ -641,21 +714,23 @@ class PostgresCopilotStore:
             "alert_status": alert_status,
         }
 
-    def list_latest_silo_readings(self, limit: int = 50) -> list[dict[str, Any]]:
+    def list_latest_silo_readings(self, limit: int = 50, *, tenant_id: str = "default") -> list[dict[str, Any]]:
+        tid = _norm_tenant(tenant_id)
         safe_limit = max(1, min(limit, 500))
         with closing(self._connect()) as conn:
             rows = conn.execute(
                 """
-                SELECT id, silo_id, recorded_at, volume_t, umidade_pct, temperatura_c, local, source, alert_status
-                FROM silo_telemetry_readings ORDER BY id DESC LIMIT %s
+                SELECT id, tenant_id, silo_id, recorded_at, volume_t, umidade_pct, temperatura_c, local, source, alert_status
+                FROM silo_telemetry_readings WHERE tenant_id = %s ORDER BY id DESC LIMIT %s
                 """,
-                (safe_limit,),
+                (tid, safe_limit),
             ).fetchall()
         items: list[dict[str, Any]] = []
         for r in rows:
             if isinstance(r, dict):
                 items.append({
                     "id": r["id"],
+                    "tenant_id": r["tenant_id"],
                     "silo_id": r["silo_id"],
                     "recorded_at": _iso_str(r["recorded_at"]),
                     "volume_t": float(r["volume_t"]),
@@ -668,18 +743,20 @@ class PostgresCopilotStore:
             else:
                 items.append({
                     "id": r[0],
-                    "silo_id": r[1],
-                    "recorded_at": _iso_str(r[2]),
-                    "volume_t": float(r[3]),
-                    "umidade_pct": float(r[4]),
-                    "temperatura_c": float(r[5]) if r[5] is not None else None,
-                    "local": r[6],
-                    "source": r[7],
-                    "alert_status": r[8],
+                    "tenant_id": r[1],
+                    "silo_id": r[2],
+                    "recorded_at": _iso_str(r[3]),
+                    "volume_t": float(r[4]),
+                    "umidade_pct": float(r[5]),
+                    "temperatura_c": float(r[6]) if r[6] is not None else None,
+                    "local": r[7],
+                    "source": r[8],
+                    "alert_status": r[9],
                 })
         return items
 
-    def upsert_erp_order(self, order: dict[str, Any]) -> dict[str, Any]:
+    def upsert_erp_order(self, order: dict[str, Any], *, tenant_id: str = "default") -> dict[str, Any]:
+        tid = _norm_tenant(tenant_id)
         ext_id = str(order["external_order_id"]).strip()
         created_at = str(order.get("created_at") or datetime.now(timezone.utc).isoformat())
         source_system = str(order.get("source_system") or "erp_webhook")
@@ -692,12 +769,22 @@ class PostgresCopilotStore:
         payload_json = json.dumps(payload_dict, ensure_ascii=False)
         with closing(self._connect()) as conn:
             with conn:
+                existing = conn.execute(
+                    "SELECT tenant_id FROM erp_orders WHERE external_order_id = %s",
+                    (ext_id,),
+                ).fetchone()
+                if existing is not None:
+                    ex_tid = existing["tenant_id"] if isinstance(existing, dict) else existing[0]
+                    if _norm_tenant(ex_tid) != tid:
+                        raise PermissionError(
+                            f"Isolamento multi-tenant: pedido '{ext_id}' pertence a outro tenant"
+                        )
                 conn.execute(
                     """
                     INSERT INTO erp_orders (
-                        external_order_id, created_at, source_system, customer_name,
+                        external_order_id, tenant_id, created_at, source_system, customer_name,
                         product_name, quantity_ton, destino, status, payload_json
-                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     ON CONFLICT(external_order_id) DO UPDATE SET
                         created_at = excluded.created_at,
                         source_system = excluded.source_system,
@@ -710,6 +797,7 @@ class PostgresCopilotStore:
                     """,
                     (
                         ext_id,
+                        tid,
                         created_at,
                         source_system,
                         customer_name,
@@ -722,6 +810,7 @@ class PostgresCopilotStore:
                 )
         return {
             "external_order_id": ext_id,
+            "tenant_id": tid,
             "created_at": created_at,
             "source_system": source_system,
             "customer_name": customer_name,
@@ -732,22 +821,24 @@ class PostgresCopilotStore:
             "payload": payload_dict,
         }
 
-    def list_erp_orders(self, limit: int = 100) -> list[dict[str, Any]]:
+    def list_erp_orders(self, limit: int = 100, *, tenant_id: str = "default") -> list[dict[str, Any]]:
+        tid = _norm_tenant(tenant_id)
         safe_limit = max(1, min(limit, 500))
         with closing(self._connect()) as conn:
             rows = conn.execute(
                 """
-                SELECT external_order_id, created_at, source_system, customer_name,
+                SELECT external_order_id, tenant_id, created_at, source_system, customer_name,
                        product_name, quantity_ton, destino, status, payload_json
-                FROM erp_orders ORDER BY created_at DESC LIMIT %s
+                FROM erp_orders WHERE tenant_id = %s ORDER BY created_at DESC LIMIT %s
                 """,
-                (safe_limit,),
+                (tid, safe_limit),
             ).fetchall()
         items: list[dict[str, Any]] = []
         for r in rows:
             if isinstance(r, dict):
                 items.append({
                     "external_order_id": r["external_order_id"],
+                    "tenant_id": r["tenant_id"],
                     "created_at": _iso_str(r["created_at"]),
                     "source_system": r["source_system"],
                     "customer_name": r["customer_name"],
@@ -760,14 +851,15 @@ class PostgresCopilotStore:
             else:
                 items.append({
                     "external_order_id": r[0],
-                    "created_at": _iso_str(r[1]),
-                    "source_system": r[2],
-                    "customer_name": r[3],
-                    "product_name": r[4],
-                    "quantity_ton": float(r[5]),
-                    "destino": r[6],
-                    "status": r[7],
-                    "payload": _decode_json(r[8]),
+                    "tenant_id": r[1],
+                    "created_at": _iso_str(r[2]),
+                    "source_system": r[3],
+                    "customer_name": r[4],
+                    "product_name": r[5],
+                    "quantity_ton": float(r[6]),
+                    "destino": r[7],
+                    "status": r[8],
+                    "payload": _decode_json(r[9]),
                 })
         return items
 

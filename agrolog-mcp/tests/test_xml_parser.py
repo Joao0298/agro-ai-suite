@@ -85,7 +85,15 @@ def test_parse_nfe_xml_extracts_fields_and_masks_pii():
     assert res["metadados_romaneio"]["impureza_percentual"] == 1.4
     assert res["metadados_romaneio"]["lote_id"] == "EXP-2026-PR01"
     assert res["requires_human_review"] is True
-    assert res["validation_warnings"] == []
+    assert res["fiscal_validation"]["ncm_agro_detected"] is True
+    assert res["fiscal_validation"]["chave_mod11_valid"] is False
+    assert res["fiscal_validation"]["emitente_cnpj_valid"] is False
+    assert res["fiscal_validation"]["destinatario_cnpj_valid"] is False
+    assert res["validation_warnings"] == [
+        "Chave NF-e com dígito verificador Módulo 11 inválido",
+        "CNPJ do emitente com dígito verificador inválido",
+        "CNPJ do destinatário com dígito verificador inválido",
+    ]
 
 
 def test_parse_cte_xml_converts_ton_and_masks_nfe_key():

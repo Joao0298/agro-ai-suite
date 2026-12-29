@@ -1,4 +1,4 @@
-"""Autenticação multi-método (API Key e JWT/OAuth2/Supabase) e RBAC fail-closed em produção."""
+"""Autenticação multi-método (API Key e JWT/OAuth2/Supabase), RBAC e isolamento Multi-Tenant."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 import hmac
 import json
 import os
+import re
 from typing import Any, Iterable
 
 from fastapi import HTTPException, Request
@@ -17,6 +18,17 @@ ROLE_HIERARCHY = {
     "approver": 3,
     "admin": 4,
 }
+_TENANT_RE = re.compile(r"^[a-z0-9_-]{1,48}$")
+
+
+def sanitize_tenant_id(raw: str | None) -> str:
+    """Normaliza tenant_id para ^[a-z0-9_-]{1,48}$ com fallback seguro 'default'."""
+    if not raw:
+        return "default"
+    cleaned = raw.strip().lower()
+    if _TENANT_RE.fullmatch(cleaned):
+        return cleaned
+    return "default"
 
 
 @dataclass(frozen=True)
@@ -25,14 +37,15 @@ class ActorContext:
     role: str
     authenticated: bool
     auth_method: str = "none"  # none | api_key | jwt
+    tenant_id: str = "default"
 
 
 def is_production_env() -> bool:
     return os.getenv("AGROLOG_ENV", "").strip().lower() in {"prod", "production"}
 
 
-def parse_api_keys_env(raw: str | None) -> dict[str, tuple[str, str]]:
-    """Parse AGROLOG_API_KEYS JSON: '{"secret-key": ["actor_id", "role"]}'."""
+def parse_api_keys_env(raw: str | None) -> dict[str, tuple[str, ...]]:
+    """Parse AGROLOG_API_KEYS JSON: '{"k": ["actor", "role"]}' ou '{"k": ["actor", "role", "tenant_id"]}'."""
     if not raw or not raw.strip():
         return {}
     try:
@@ -41,14 +54,15 @@ def parse_api_keys_env(raw: str | None) -> dict[str, tuple[str, str]]:
         raise ValueError(f"AGROLOG_API_KEYS contains invalid JSON: {exc}") from exc
     if not isinstance(data, dict):
         raise ValueError("AGROLOG_API_KEYS must be a JSON object")
-    result: dict[str, tuple[str, str]] = {}
+    result: dict[str, tuple[str, ...]] = {}
     for key, val in data.items():
         if not isinstance(key, str) or not key.strip():
             continue
-        if isinstance(val, (list, tuple)) and len(val) == 2:
+        if isinstance(val, (list, tuple)) and len(val) in (2, 3):
             actor_id, role = str(val[0]).strip(), str(val[1]).strip().lower()
+            tenant_id = sanitize_tenant_id(str(val[2])) if len(val) == 3 else "default"
             if actor_id and role in ROLE_HIERARCHY:
-                result[key.strip()] = (actor_id, role)
+                result[key.strip()] = (actor_id, role, tenant_id)
     return result
 
 
@@ -57,11 +71,12 @@ def issue_jwt(
     role: str,
     secret: str,
     *,
+    tenant_id: str = "default",
     ttl_seconds: int = 3600,
     issuer: str | None = None,
     audience: str | None = None,
 ) -> str:
-    """Emite JWT HS256 compatível com RBACManager (útil para integração interna, CLI e testes)."""
+    """Emite JWT HS256 compatível com RBACManager e isolamento Multi-Tenant."""
     clean_actor = actor_id.strip()
     clean_role = role.strip().lower()
     if not clean_actor:
@@ -80,6 +95,7 @@ def issue_jwt(
         "sub": clean_actor,
         "role": clean_role,
         "agrolog_role": clean_role,
+        "tenant_id": sanitize_tenant_id(tenant_id),
         "iat": int(now.timestamp()),
         "exp": int((now + timedelta(seconds=ttl_seconds)).timestamp()),
     }
@@ -91,11 +107,11 @@ def issue_jwt(
 
 
 class RBACManager:
-    """Resolve identidade do ator (API Key ou JWT/Supabase) e aplica RBAC fail-closed."""
+    """Resolve identidade/tenant do ator (API Key ou JWT/Supabase) e aplica RBAC fail-closed."""
 
     def __init__(
         self,
-        api_keys: dict[str, tuple[str, str]] | None = None,
+        api_keys: dict[str, tuple[str, ...]] | None = None,
         *,
         enforce: bool | None = None,
         jwt_secret: str | None = None,
@@ -114,9 +130,16 @@ class RBACManager:
             else:
                 enforce = False
         self.enforce = bool(enforce)
-        self.api_keys = (
+        raw_keys = (
             api_keys if api_keys is not None else parse_api_keys_env(os.getenv("AGROLOG_API_KEYS"))
         )
+        normalized_keys: dict[str, tuple[str, str, str]] = {}
+        for k, val in raw_keys.items():
+            if len(val) == 3:
+                normalized_keys[k] = (str(val[0]), str(val[1]).lower(), sanitize_tenant_id(str(val[2])))
+            elif len(val) == 2:
+                normalized_keys[k] = (str(val[0]), str(val[1]).lower(), "default")
+        self.api_keys = normalized_keys
         self.jwt_secret = (
             jwt_secret
             if jwt_secret is not None
@@ -146,16 +169,16 @@ class RBACManager:
     def jwt_configured(self) -> bool:
         return bool(self.jwt_secret or self.jwt_public_key)
 
-    def _match_api_key(self, token: str) -> tuple[str, str] | None:
+    def _match_api_key(self, token: str) -> tuple[str, str, str] | None:
         if not token:
             return None
-        matched: tuple[str, str] | None = None
+        matched: tuple[str, str, str] | None = None
         for stored_key, identity in self.api_keys.items():
             if hmac.compare_digest(token, stored_key):
                 matched = identity
         return matched
 
-    def _verify_jwt(self, token: str) -> tuple[str, str]:
+    def _verify_jwt(self, token: str) -> tuple[str, str, str]:
         import jwt
 
         key = self.jwt_public_key if self.jwt_public_key else self.jwt_secret
@@ -200,10 +223,18 @@ class RBACManager:
             role = self.default_jwt_role
         if role not in ROLE_HIERARCHY:
             raise HTTPException(status_code=403, detail=f"Papel JWT inválido: '{role}'")
-        return actor_id, role
+
+        raw_tenant = (
+            claims.get("tenant_id")
+            or claims.get("org_id")
+            or app_meta.get("tenant_id")
+            or "default"
+        )
+        return actor_id, role, sanitize_tenant_id(str(raw_tenant))
 
     def resolve_actor(self, request: Request) -> ActorContext:
         header_actor = (request.headers.get("X-Actor-Id") or "").strip()
+        header_tenant = sanitize_tenant_id(request.headers.get("X-Tenant-Id"))
         api_key_header = (request.headers.get("X-API-Key") or "").strip()
         auth_header = (request.headers.get("Authorization") or "").strip()
         bearer_token = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
@@ -216,6 +247,7 @@ class RBACManager:
                     role=matched[1],
                     authenticated=True,
                     auth_method="api_key",
+                    tenant_id=matched[2],
                 )
             if self.enforce:
                 raise HTTPException(status_code=401, detail="API key inválida")
@@ -228,14 +260,16 @@ class RBACManager:
                     role=matched[1],
                     authenticated=True,
                     auth_method="api_key",
+                    tenant_id=matched[2],
                 )
             if self.jwt_configured:
-                actor_id, role = self._verify_jwt(bearer_token)
+                actor_id, role, tenant_id = self._verify_jwt(bearer_token)
                 return ActorContext(
                     actor_id=actor_id,
                     role=role,
                     authenticated=True,
                     auth_method="jwt",
+                    tenant_id=tenant_id,
                 )
             if self.enforce:
                 raise HTTPException(status_code=401, detail="Token Bearer inválido")
@@ -246,6 +280,7 @@ class RBACManager:
                 role="admin",
                 authenticated=False,
                 auth_method="none",
+                tenant_id=header_tenant,
             )
 
         raise HTTPException(status_code=401, detail="Credenciais ausentes ou inválidas (API Key ou JWT)")

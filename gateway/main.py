@@ -1,10 +1,11 @@
-"""FastAPI Gateway unificado v2.3: SQLite/PostgreSQL, RBAC+JWT, upload piloto, IoT/ERP webhooks, EUDR WFS INPE e Prometheus."""
+"""FastAPI Gateway unificado v3.0: WhatsApp/OCR, Arbitragem ANTT, VRP 2-opt, EUDR TRACES ZIP e Multi-Tenant SaaS."""
 
 from __future__ import annotations
 
 import base64
 from dataclasses import asdict
 import hmac
+import json
 import os
 from pathlib import Path
 import re
@@ -17,7 +18,7 @@ import uuid
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 from pydantic import BaseModel, Field
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -39,26 +40,33 @@ from agrolog_copilot.adapters import (
     get_adapters_status,
     parse_mqtt_silo_payload,
 )
-from agrolog_copilot.auth import RBACManager
+from agrolog_copilot.auth import RBACManager, sanitize_tenant_id
 from agrolog_copilot.ledger import create_audit_ledger
 from agrolog_copilot.orchestrator import (
     AgroLogCopilotOrchestrator,
     DossierRequest,
+    build_eudr_traces_package_zip,
     render_dossier_html,
 )
 from agrolog_copilot.store import create_copilot_store
+from agrolog_mcp.arbitrage import simular_arbitragem_multi_porto
+from agrolog_mcp.contracts import calcular_romaneio_contratual
 from agrolog_mcp.eudr import validar_conformidade_eudr
+from agrolog_mcp.vrp_solver import solve_vrp_deterministic
 from agrolog_mcp.xml_parser import extrair_documento_fiscal_xml
 from arquivos_baixados_mcp.sandbox import DownloadsSandbox
 from gateway.ai_service import AIServiceUnavailableError, AgroLogAIService
+from gateway.analytics import compute_roi_summary, render_roi_csv
+from gateway.channels import handle_whatsapp_message, parse_whatsapp_webhook, verify_meta_signature
 from gateway.observability import MetricsRegistry, log_structured_event
 
 _COPILOT_ROOT = _REPO_ROOT / "agrolog-copilot"
 _STATIC_DIR = _COPILOT_ROOT / "src" / "agrolog_copilot" / "static"
 _SAMPLES_DIR = _COPILOT_ROOT / "samples"
-_APP_VERSION = "2.3.0"
+_APP_VERSION = "3.0.0"
 _SAFE_UPLOAD_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,120}$")
 _ALLOWED_UPLOAD_EXTENSIONS = frozenset({".xml", ".csv", ".xlsx"})
+_SAFE_LOTE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _DEFAULT_CORS_ORIGINS = [
     "http://localhost:3000",
     "http://127.0.0.1:3000",
@@ -147,6 +155,42 @@ class ExtractOrderBody(BaseModel):
     document_text: str = Field(min_length=1, max_length=100_000)
 
 
+class OcrWeighbillBody(BaseModel):
+    content_base64: str = Field(min_length=1)
+    mime_type: str = Field(min_length=3, max_length=80)
+    filename: str = ""
+    lote_id: Optional[str] = None
+    contrato_perfil: str = "padrao_exportacao_soja"
+
+
+class MultiPortArbitrageBody(BaseModel):
+    origem: str = Field(default="toledo_pr", min_length=2, max_length=64)
+    peso_bruto_kg: float = Field(gt=0)
+    umidade_percentual: float = Field(ge=0, le=100)
+    impureza_percentual: float = Field(default=1.0, ge=0, le=100)
+    avariados_percentual: float = Field(default=0.0, ge=0, le=100)
+    contrato_perfil: str = "padrao_exportacao_soja"
+    fob_usd_tonelada: float = Field(gt=0)
+    cambio_brl_usd: Optional[float] = Field(default=None, gt=0)
+    eixos: int = Field(default=9)
+    retorno_vazio: bool = False
+    frete_override_por_porto: Optional[Dict[str, float]] = None
+    fob_premio_por_porto_usd: Optional[Dict[str, float]] = None
+    use_live_ptax: bool = False
+    use_live_weather: bool = False
+
+
+class VrpSolveBody(BaseModel):
+    depot: Dict[str, Any]
+    stops: list[Dict[str, Any]] = Field(min_length=1, max_length=200)
+    vehicle_capacity_ton: float = Field(default=37.0, gt=0)
+    clima: str = "bom"
+    rain_days: int = Field(default=0, ge=0, le=30)
+    eixos: int = 9
+    cost_per_km_brl: float = Field(default=7.8, ge=0)
+    explain_with_ai: bool = True
+
+
 class PredictRouteBody(BaseModel):
     orders: list[dict[str, Any]] = Field(min_length=1, max_length=200)
 
@@ -171,12 +215,14 @@ def create_gateway_app(
     db_path: Path | None = None,
     database_url: str | None = None,
     enforce_auth: bool | None = None,
-    api_keys: dict[str, tuple[str, str]] | None = None,
+    api_keys: dict[str, tuple[str, ...]] | None = None,
     jwt_secret: str | None = None,
     jwt_public_key: str | None = None,
     jwt_issuer: str | None = None,
     jwt_audience: str | None = None,
     metrics_token: str | None = None,
+    whatsapp_verify_token: str | None = None,
+    whatsapp_app_secret: str | None = None,
     ai_service: AgroLogAIService | None = None,
     ptax_fetcher: Callable[[str, float], dict[str, Any]] | None = None,
     weather_fetcher: Callable[[str, float], dict[str, Any]] | None = None,
@@ -215,6 +261,16 @@ def create_gateway_app(
     resolved_metrics_token = (
         metrics_token if metrics_token is not None else (os.getenv("AGROLOG_METRICS_TOKEN") or "")
     ).strip() or None
+    resolved_wa_verify_token = (
+        whatsapp_verify_token
+        if whatsapp_verify_token is not None
+        else (os.getenv("AGROLOG_WHATSAPP_VERIFY_TOKEN") or "")
+    ).strip() or None
+    resolved_wa_app_secret = (
+        whatsapp_app_secret
+        if whatsapp_app_secret is not None
+        else (os.getenv("AGROLOG_WHATSAPP_APP_SECRET") or "")
+    ).strip() or None
 
     sandbox = DownloadsSandbox(resolved_downloads)
     ledger = create_audit_ledger(resolved_ledger, database_url=resolved_db_url)
@@ -248,6 +304,26 @@ def create_gateway_app(
         weather_fetcher=weather_fetcher,
     )
     hierarchy = HierarchicalAgentSystem(agent_orchestrator, learning_engine)
+
+    def _sandbox_for_tenant(tenant_id: str) -> DownloadsSandbox:
+        safe_tid = sanitize_tenant_id(tenant_id)
+        if safe_tid == "default":
+            return sandbox
+        tenant_dir = resolved_downloads / "tenants" / safe_tid
+        tenant_dir.mkdir(parents=True, exist_ok=True)
+        return DownloadsSandbox(tenant_dir)
+
+    def _copilot_for_tenant(tenant_id: str) -> AgroLogCopilotOrchestrator:
+        safe_tid = sanitize_tenant_id(tenant_id)
+        if safe_tid == "default":
+            return copilot_orchestrator
+        return AgroLogCopilotOrchestrator(
+            _sandbox_for_tenant(safe_tid),
+            ledger,
+            store=store,
+            ptax_fetcher=ptax_fetcher,
+            weather_fetcher=weather_fetcher,
+        )
 
     api = FastAPI(title="AgroLog OS Gateway", version=_APP_VERSION)
     api.add_middleware(
@@ -369,23 +445,26 @@ def create_gateway_app(
 
     @api.get("/api/v1/status")
     def status(request: Request) -> Dict[str, Any]:
-        """Telemetria operacional protegida por RBAC."""
-        rbac.authorize(request, ("viewer", "operator", "approver", "admin"))
+        """Telemetria operacional protegida por RBAC e isolada por tenant."""
+        actor = rbac.authorize(request, ("viewer", "operator", "approver", "admin"))
+        tenant_sb = _sandbox_for_tenant(actor.tenant_id)
         return {
             "status": "ok",
             "version": _APP_VERSION,
+            "tenant_id": actor.tenant_id,
             "storage_backend": storage_backend,
             "auth_enforced": rbac.enforce,
             "jwt_configured": rbac.jwt_configured,
             "ai_configured": resolved_ai_service.is_configured(),
+            "whatsapp_webhook_hmac": bool(resolved_wa_app_secret),
             "skills_loaded": len(agent_orchestrator.skills),
-            "sandbox_files": len(sandbox.list_files()),
+            "sandbox_files": len(tenant_sb.list_files()),
             "ledger_blocks": len(ledger.list_blocks(limit=10_000)),
-            "dossiers_stored": len(store.list_dossiers(limit=500)),
-            "learning_events": len(learning_engine.list_events(limit=1000)),
+            "dossiers_stored": len(store.list_dossiers(limit=500, tenant_id=actor.tenant_id)),
+            "learning_events": len(learning_engine.list_events(limit=1000, tenant_id=actor.tenant_id)),
         }
 
-    # --- Backend Seguro de IA (Gemini Interactions API) ---
+    # --- Backend Seguro de IA (Gemini Interactions API) & OCR Multimodal ---
 
     @api.post("/api/v1/ai/extract-order")
     def ai_extract_order(body: ExtractOrderBody, request: Request) -> Dict[str, Any]:
@@ -398,6 +477,80 @@ def create_gateway_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"Falha ao chamar backend Gemini: {exc}") from exc
+
+    @api.post("/api/v1/ai/ocr-weighbill")
+    def ai_ocr_weighbill(body: OcrWeighbillBody, request: Request) -> Dict[str, Any]:
+        """OCR multimodal de ticket de balança (imagem/PDF) com cálculo contratual e HumanGate automático."""
+        actor = rbac.authorize(request, ("operator", "approver", "admin"))
+        try:
+            ocr = resolved_ai_service.extract_weighbill_from_media(
+                body.content_base64,
+                body.mime_type,
+                filename=body.filename,
+            )
+        except AIServiceUnavailableError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Falha ao executar OCR multimodal: {exc}") from exc
+
+        conf = float(ocr.get("confidence_score") or 0.0)
+        peso_bruto = float(ocr.get("peso_bruto_kg") or 0.0)
+        umidade = float(ocr.get("umidade_percentual") or 0.0)
+        impureza = float(ocr.get("impureza_percentual") or 0.0)
+        avariados = float(ocr.get("avariados_percentual") or 0.0)
+
+        romaneio = None
+        if peso_bruto > 0:
+            romaneio = calcular_romaneio_contratual(
+                peso_bruto_kg=peso_bruto,
+                umidade_percentual=umidade,
+                impureza_percentual=impureza,
+                avariados_percentual=avariados,
+                perfil=body.contrato_perfil,
+            )
+
+        needs_gate = conf < 0.85 or umidade > 14.0
+        approval = None
+        if needs_gate:
+            reasons = []
+            if conf < 0.85:
+                reasons.append(f"confiança OCR baixa ({conf:.2f})")
+            if umidade > 14.0:
+                reasons.append(f"umidade alta ({umidade:.1f}%)")
+            req = agent_orchestrator.gate.request_approval(
+                agent="ocr_weighbill_copilot",
+                skill="agro-contrato-romaneio",
+                mcp_server="agrolog-mcp",
+                tool="confirm_ocr_weighbill",
+                arguments={
+                    "ocr": ocr,
+                    "romaneio": romaneio,
+                    "lote_id": body.lote_id or ocr.get("numero_ticket") or "OCR-API",
+                },
+                reason=f"Ticket OCR exige revisão humana: {', '.join(reasons)}.",
+                requested_by=actor.actor_id,
+                tenant_id=actor.tenant_id,
+            )
+            approval = asdict(req)
+            tags = ["umidade_alta"] if umidade > 14.0 else []
+            learning_engine.record(
+                skill="ocr_weighbill",
+                outcome="AWAITING_APPROVAL",
+                actor=actor.actor_id,
+                alert_tags=tags,
+                feedback_note=", ".join(reasons),
+                tenant_id=actor.tenant_id,
+            )
+
+        return {
+            "tenant_id": actor.tenant_id,
+            "ocr": ocr,
+            "romaneio": romaneio,
+            "human_gate_triggered": needs_gate,
+            "approval": approval,
+        }
 
     @api.post("/api/v1/ai/predict-route")
     def ai_predict_route(body: PredictRouteBody, request: Request) -> Dict[str, Any]:
@@ -423,7 +576,113 @@ def create_gateway_app(
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"Falha ao chamar backend Gemini: {exc}") from exc
 
-    # --- Agentes, Skills e Gate Humano Persistente ---
+    # --- Canal WhatsApp (Meta Cloud API / Evolution API / genérico) ---
+
+    @api.get("/api/v1/channels/whatsapp/webhook", response_class=PlainTextResponse)
+    def whatsapp_verify(
+        hub_mode: Optional[str] = Query(default=None, alias="hub.mode"),
+        hub_verify_token: Optional[str] = Query(default=None, alias="hub.verify_token"),
+        hub_challenge: Optional[str] = Query(default=None, alias="hub.challenge"),
+    ) -> PlainTextResponse:
+        if not resolved_wa_verify_token:
+            raise HTTPException(status_code=403, detail="Webhook WhatsApp verify token não configurado")
+        if hub_mode != "subscribe" or not hub_verify_token:
+            raise HTTPException(status_code=403, detail="Parâmetros hub.mode/hub.verify_token inválidos")
+        if not hmac.compare_digest(hub_verify_token, resolved_wa_verify_token):
+            raise HTTPException(status_code=403, detail="Verify token inválido")
+        return PlainTextResponse(hub_challenge or "", status_code=200)
+
+    @api.post("/api/v1/channels/whatsapp/webhook")
+    async def whatsapp_webhook(request: Request) -> Dict[str, Any]:
+        raw_body = await request.body()
+        if resolved_wa_app_secret:
+            sig = request.headers.get("X-Hub-Signature-256")
+            if not verify_meta_signature(raw_body, sig, resolved_wa_app_secret):
+                raise HTTPException(status_code=403, detail="Assinatura HMAC X-Hub-Signature-256 inválida")
+            tenant_id = sanitize_tenant_id(request.headers.get("X-Tenant-Id"))
+            requested_by = "whatsapp-webhook"
+        else:
+            actor = rbac.authorize(request, ("operator", "approver", "admin"))
+            tenant_id = actor.tenant_id
+            requested_by = actor.actor_id
+
+        try:
+            payload = json.loads(raw_body.decode("utf-8"))
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"JSON inválido no webhook WhatsApp: {exc}") from exc
+
+        try:
+            normalized = parse_whatsapp_webhook(payload)
+            return handle_whatsapp_message(
+                normalized,
+                ai_service=resolved_ai_service,
+                agent_orchestrator=agent_orchestrator,
+                store=store,
+                tenant_id=tenant_id,
+                requested_by=requested_by,
+            )
+        except AIServiceUnavailableError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # --- Arbitragem Multi-Porto & Solver VRP Determinístico ---
+
+    @api.post("/api/v1/arbitrage/multi-port")
+    def arbitrage_multi_port(body: MultiPortArbitrageBody, request: Request) -> Dict[str, Any]:
+        actor = rbac.authorize(request, ("operator", "approver", "admin"))
+        try:
+            result = simular_arbitragem_multi_porto(
+                origem=body.origem,
+                peso_bruto_kg=body.peso_bruto_kg,
+                umidade_percentual=body.umidade_percentual,
+                impureza_percentual=body.impureza_percentual,
+                fob_usd_tonelada=body.fob_usd_tonelada,
+                cambio_brl_usd=body.cambio_brl_usd,
+                avariados_percentual=body.avariados_percentual,
+                contrato_perfil=body.contrato_perfil,
+                eixos=body.eixos,
+                retorno_vazio=body.retorno_vazio,
+                frete_override_por_porto=body.frete_override_por_porto,
+                fob_premio_por_porto_usd=body.fob_premio_por_porto_usd,
+                use_live_ptax=body.use_live_ptax,
+                use_live_weather=body.use_live_weather,
+                ptax_fetcher=ptax_fetcher,
+                weather_fetcher=weather_fetcher,
+            )
+            result["tenant_id"] = actor.tenant_id
+            return result
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @api.post("/api/v1/vrp/solve")
+    def vrp_solve(body: VrpSolveBody, request: Request) -> Dict[str, Any]:
+        actor = rbac.authorize(request, ("operator", "approver", "admin"))
+        try:
+            plan = solve_vrp_deterministic(
+                depot=body.depot,
+                stops=body.stops,
+                vehicle_capacity_ton=body.vehicle_capacity_ton,
+                clima=body.clima,
+                rain_days=body.rain_days,
+                eixos=body.eixos,
+                cost_per_km_brl=body.cost_per_km_brl,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        explanation = (
+            resolved_ai_service.explain_vrp_plan(plan)
+            if body.explain_with_ai
+            else ""
+        )
+        return {
+            **plan,
+            "tenant_id": actor.tenant_id,
+            "explanation": explanation,
+        }
+
+    # --- Agentes, Skills e Gate Humano Persistente (Multi-Tenant) ---
 
     @api.get("/skills")
     def get_skills(request: Request) -> Dict[str, Any]:
@@ -440,6 +699,7 @@ def create_gateway_app(
                 arguments=body.arguments,
                 commit_action=body.commit_action,
                 requested_by=actor.actor_id,
+                tenant_id=actor.tenant_id,
             )
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
@@ -450,9 +710,16 @@ def create_gateway_app(
 
     @api.get("/approvals")
     def list_approvals(request: Request, status: Optional[str] = None) -> Dict[str, Any]:
-        rbac.authorize(request, ("viewer", "operator", "approver", "admin"))
+        actor = rbac.authorize(request, ("viewer", "operator", "approver", "admin"))
         return {
-            "approvals": [asdict(a) for a in agent_orchestrator.gate.list_requests(status=status)]
+            "tenant_id": actor.tenant_id,
+            "approvals": [
+                asdict(a)
+                for a in agent_orchestrator.gate.list_requests(
+                    status=status,
+                    tenant_id=actor.tenant_id,
+                )
+            ],
         }
 
     @api.post("/approvals/{approval_id}/approve")
@@ -465,6 +732,7 @@ def create_gateway_app(
                 decided_by=decided_by,
                 note=body.note,
                 enforce_segregation=rbac.enforce,
+                tenant_id=actor.tenant_id,
             )
             metrics.inc_decision("approved")
             return res
@@ -484,15 +752,19 @@ def create_gateway_app(
                 approval_id=approval_id,
                 decided_by=decided_by,
                 note=body.note,
+                tenant_id=actor.tenant_id,
             )
             learning_engine.record(
                 skill=req.skill,
                 outcome="REJECTED",
                 actor=decided_by,
                 feedback_note=body.note,
+                tenant_id=actor.tenant_id,
             )
             metrics.inc_decision("rejected")
             return {"status": "REJECTED", "approval": asdict(req)}
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
@@ -506,10 +778,11 @@ def create_gateway_app(
         subpasta: str = Query(default=""),
         limite: int = Query(default=100, ge=1, le=200),
     ) -> Dict[str, Any]:
-        rbac.authorize(request, ("viewer", "operator", "approver", "admin"))
+        actor = rbac.authorize(request, ("viewer", "operator", "approver", "admin"))
+        tenant_sb = _sandbox_for_tenant(actor.tenant_id)
         try:
-            files = sandbox.list_files(subpasta, limite)
-            return {"files": files, "count": len(files)}
+            files = tenant_sb.list_files(subpasta, limite)
+            return {"tenant_id": actor.tenant_id, "files": files, "count": len(files)}
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         except (FileNotFoundError, NotADirectoryError, ValueError) as exc:
@@ -517,7 +790,8 @@ def create_gateway_app(
 
     @api.post("/api/v1/sandbox/upload")
     def sandbox_upload(payload: SandboxUploadBody, request: Request) -> Dict[str, Any]:
-        rbac.authorize(request, ("operator", "approver", "admin"))
+        actor = rbac.authorize(request, ("operator", "approver", "admin"))
+        tenant_sb = _sandbox_for_tenant(actor.tenant_id)
         filename = payload.filename.strip()
         if (
             ".." in filename
@@ -546,7 +820,7 @@ def create_gateway_app(
 
         if not raw_bytes:
             raise HTTPException(status_code=400, detail="Arquivo vazio não permitido")
-        if len(raw_bytes) > sandbox.max_bytes:
+        if len(raw_bytes) > tenant_sb.max_bytes:
             raise HTTPException(status_code=413, detail="Arquivo excede o limite de tamanho da sandbox")
 
         xml_preview: dict[str, Any] | None = None
@@ -557,17 +831,20 @@ def create_gateway_app(
                 xml_preview = {
                     "document_type": parsed.get("document_type"),
                     "numero": parsed.get("numero_nf") or parsed.get("numero_ct"),
+                    "fiscal_validation": parsed.get("fiscal_validation"),
                 }
             except Exception as exc:
                 raise HTTPException(status_code=400, detail=f"XML rejeitado na validação de segurança: {exc}") from exc
 
         try:
-            target = sandbox.resolve(filename, must_exist=False)
+            target = tenant_sb.resolve(filename, must_exist=False)
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
+        target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(raw_bytes)
         return {
             "uploaded": True,
+            "tenant_id": actor.tenant_id,
             "relative_path": filename,
             "size_bytes": len(raw_bytes),
             "format": suffix.lstrip("."),
@@ -579,7 +856,7 @@ def create_gateway_app(
         actor = rbac.authorize(request, ("operator", "approver", "admin"))
         try:
             normalized = parse_mqtt_silo_payload(payload.model_dump())
-            saved = store.record_silo_reading(normalized)
+            saved = store.record_silo_reading(normalized, tenant_id=actor.tenant_id)
             if normalized["alert_status"] != "OK":
                 tags = []
                 if "Umidade" in normalized["alert_status"]:
@@ -592,6 +869,7 @@ def create_gateway_app(
                     actor=actor.actor_id,
                     alert_tags=tags,
                     feedback_note=f"silo={normalized['silo_id']} {normalized['alert_status']}",
+                    tenant_id=actor.tenant_id,
                 )
             return saved
         except ValueError as exc:
@@ -599,10 +877,11 @@ def create_gateway_app(
 
     @api.get("/api/v1/iot/silos")
     def list_iot_silos(request: Request, limit: int = Query(default=50, ge=1, le=500)) -> Dict[str, Any]:
-        rbac.authorize(request, ("viewer", "operator", "approver", "admin"))
-        real_readings = store.list_latest_silo_readings(limit=limit)
+        actor = rbac.authorize(request, ("viewer", "operator", "approver", "admin"))
+        real_readings = store.list_latest_silo_readings(limit=limit, tenant_id=actor.tenant_id)
         if real_readings:
             return {
+                "tenant_id": actor.tenant_id,
                 "readings": real_readings,
                 "count": len(real_readings),
                 "simulated_fallback": False,
@@ -610,6 +889,7 @@ def create_gateway_app(
             }
         fallback = LocalSiloTelemetryAdapter().list_silos()["silos"]
         return {
+            "tenant_id": actor.tenant_id,
             "readings": [],
             "count": 0,
             "simulated_fallback": True,
@@ -618,21 +898,25 @@ def create_gateway_app(
 
     @api.post("/api/v1/erp/orders/ingest")
     def ingest_erp_order(payload: ErpOrderIngestBody, request: Request) -> Dict[str, Any]:
-        rbac.authorize(request, ("operator", "approver", "admin"))
-        saved = store.upsert_erp_order(payload.model_dump())
-        return {"ingested": True, "order": saved}
+        actor = rbac.authorize(request, ("operator", "approver", "admin"))
+        try:
+            saved = store.upsert_erp_order(payload.model_dump(), tenant_id=actor.tenant_id)
+            return {"ingested": True, "order": saved}
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
 
     @api.get("/api/v1/erp/orders")
     def list_erp_orders(request: Request, limit: int = Query(default=100, ge=1, le=500)) -> Dict[str, Any]:
-        rbac.authorize(request, ("viewer", "operator", "approver", "admin"))
-        items = store.list_erp_orders(limit=limit)
-        return {"orders": items, "count": len(items)}
+        actor = rbac.authorize(request, ("viewer", "operator", "approver", "admin"))
+        items = store.list_erp_orders(limit=limit, tenant_id=actor.tenant_id)
+        return {"tenant_id": actor.tenant_id, "orders": items, "count": len(items)}
 
     @api.post("/api/v1/dossier/run")
     def run_dossier(payload: DossierRequest, request: Request) -> Dict[str, Any]:
         actor = rbac.authorize(request, ("operator", "approver", "admin"))
+        tenant_copilot = _copilot_for_tenant(actor.tenant_id)
         try:
-            result = copilot_orchestrator.run_dossier(payload)
+            result = tenant_copilot.run_dossier(payload, tenant_id=actor.tenant_id)
             tags = []
             if any("Umidade" in a for a in result.get("alerts", [])):
                 tags.append("umidade_alta")
@@ -646,6 +930,7 @@ def create_gateway_app(
                 actor=actor.actor_id,
                 alert_tags=tags,
                 feedback_note=f"lote={payload.lote_id}",
+                tenant_id=actor.tenant_id,
             )
             return result
         except PermissionError as exc:
@@ -657,9 +942,9 @@ def create_gateway_app(
 
     @api.get("/api/v1/dossiers")
     def list_dossiers(request: Request, limit: int = Query(default=50, ge=1, le=500)) -> Dict[str, Any]:
-        rbac.authorize(request, ("viewer", "operator", "approver", "admin"))
-        items = store.list_dossiers(limit=limit)
-        return {"dossiers": items, "count": len(items)}
+        actor = rbac.authorize(request, ("viewer", "operator", "approver", "admin"))
+        items = store.list_dossiers(limit=limit, tenant_id=actor.tenant_id)
+        return {"tenant_id": actor.tenant_id, "dossiers": items, "count": len(items)}
 
     @api.get("/api/v1/dossier/{lote_id}/export")
     def export_dossier(
@@ -667,8 +952,8 @@ def create_gateway_app(
         request: Request,
         format: str = Query(default="json", pattern="^(json|html)$"),
     ):
-        rbac.authorize(request, ("viewer", "operator", "approver", "admin"))
-        dossier = store.get_latest_dossier(lote_id)
+        actor = rbac.authorize(request, ("viewer", "operator", "approver", "admin"))
+        dossier = store.get_latest_dossier(lote_id, tenant_id=actor.tenant_id)
         if dossier is None:
             raise HTTPException(status_code=404, detail=f"Dossiê não encontrado para lote '{lote_id}'")
         if format == "html":
@@ -676,11 +961,29 @@ def create_gateway_app(
             return HTMLResponse(render_dossier_html(dossier), headers=headers)
         return JSONResponse(dossier)
 
+    @api.get("/api/v1/dossier/{lote_id}/eudr-package")
+    def export_eudr_package(lote_id: str, request: Request) -> Response:
+        actor = rbac.authorize(request, ("viewer", "operator", "approver", "admin"))
+        dossier = store.get_latest_dossier(lote_id, tenant_id=actor.tenant_id)
+        if dossier is None:
+            raise HTTPException(status_code=404, detail=f"Dossiê não encontrado para lote '{lote_id}'")
+        zip_bytes = build_eudr_traces_package_zip(dossier)
+        safe_lote = _SAFE_LOTE_FILENAME_RE.sub("_", lote_id).strip("_") or "lote"
+        return Response(
+            content=zip_bytes,
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": f'attachment; filename="eudr_traces_{safe_lote}.zip"',
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
     @api.post("/api/v1/mcp/invoke")
     def mcp_invoke(payload: McpInvokeBody, request: Request) -> Dict[str, Any]:
-        rbac.authorize(request, ("operator", "approver", "admin"))
+        actor = rbac.authorize(request, ("operator", "approver", "admin"))
+        tenant_copilot = _copilot_for_tenant(actor.tenant_id)
         try:
-            return copilot_orchestrator.invoke_mcp_tool(
+            return tenant_copilot.invoke_mcp_tool(
                 payload.server,
                 payload.tool,
                 payload.arguments,
@@ -706,9 +1009,9 @@ def create_gateway_app(
 
     @api.post("/api/v1/eudr/validate")
     def eudr_validate(payload: EudrValidateBody, request: Request) -> Dict[str, Any]:
-        rbac.authorize(request, ("operator", "approver", "admin"))
+        actor = rbac.authorize(request, ("operator", "approver", "admin"))
         try:
-            return validar_conformidade_eudr(
+            res = validar_conformidade_eudr(
                 car_code=payload.car_code,
                 geojson_geometry=payload.geojson_geometry,
                 area_ha_declarada=payload.area_ha_declarada,
@@ -718,13 +1021,61 @@ def create_gateway_app(
                 allow_live_satellite=payload.allow_live_satellite,
                 satellite_fetcher=satellite_fetcher,
             )
+            learning_engine.record(
+                skill="eudr_validate",
+                outcome="COMPLETED" if res.get("compliant_geometry") else "NON_COMPLIANT",
+                actor=actor.actor_id,
+                alert_tags=[] if res.get("compliant_geometry") else ["eudr_pendente"],
+                feedback_note=f"car={payload.car_code}",
+                tenant_id=actor.tenant_id,
+            )
+            return res
         except (TypeError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @api.get("/api/v1/adapters/status")
     def adapters_status(request: Request) -> Dict[str, Any]:
-        rbac.authorize(request, ("viewer", "operator", "approver", "admin"))
-        return get_adapters_status(sandbox, store=store)
+        actor = rbac.authorize(request, ("viewer", "operator", "approver", "admin"))
+        return get_adapters_status(
+            _sandbox_for_tenant(actor.tenant_id),
+            store=store,
+            tenant_id=actor.tenant_id,
+        )
+
+    # --- ROI Executivo Multi-Tenant (SaaS Analytics) ---
+
+    @api.get("/api/v1/analytics/roi")
+    def analytics_roi(request: Request) -> Dict[str, Any]:
+        actor = rbac.authorize(request, ("viewer", "operator", "approver", "admin"))
+        return compute_roi_summary(
+            store,
+            agent_orchestrator.gate,
+            tenant_id=actor.tenant_id,
+        )
+
+    @api.get("/api/v1/analytics/roi/export")
+    def analytics_roi_export(
+        request: Request,
+        format: str = Query(default="csv", pattern="^(csv|json)$"),
+    ):
+        actor = rbac.authorize(request, ("viewer", "operator", "approver", "admin"))
+        summary = compute_roi_summary(
+            store,
+            agent_orchestrator.gate,
+            tenant_id=actor.tenant_id,
+        )
+        if format == "json":
+            return JSONResponse(summary)
+        csv_text = render_roi_csv(summary)
+        safe_tid = sanitize_tenant_id(actor.tenant_id)
+        return Response(
+            content=csv_text,
+            media_type="text/csv; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="agrolog_roi_{safe_tid}.csv"',
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
     # --- Hierarquia Multi-Agente & Aprendizado Contínuo ---
 
@@ -738,6 +1089,7 @@ def create_gateway_app(
                 commit_action=payload.commit_action,
                 requested_by=actor.actor_id,
                 max_rounds=payload.max_rounds,
+                tenant_id=actor.tenant_id,
             )
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
@@ -746,8 +1098,8 @@ def create_gateway_app(
 
     @api.get("/api/v1/learning/insights")
     def learning_insights(request: Request) -> Dict[str, Any]:
-        rbac.authorize(request, ("viewer", "operator", "approver", "admin"))
-        return learning_engine.get_insights()
+        actor = rbac.authorize(request, ("viewer", "operator", "approver", "admin"))
+        return learning_engine.get_insights(tenant_id=actor.tenant_id)
 
     @api.post("/api/v1/learning/feedback")
     def learning_feedback(payload: LearningFeedbackBody, request: Request) -> Dict[str, Any]:
@@ -764,8 +1116,12 @@ def create_gateway_app(
             actor=actor.actor_id,
             alert_tags=payload.alert_tags,
             feedback_note=payload.feedback_note,
+            tenant_id=actor.tenant_id,
         )
-        return {"event": event, "insights": learning_engine.get_insights()}
+        return {
+            "event": event,
+            "insights": learning_engine.get_insights(tenant_id=actor.tenant_id),
+        }
 
     return api
 

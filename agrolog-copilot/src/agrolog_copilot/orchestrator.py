@@ -124,6 +124,78 @@ def render_dossier_html(dossier: dict[str, Any]) -> str:
 </html>"""
 
 
+def build_eudr_traces_package_zip(
+    dossier: dict[str, Any],
+    geojson_geometry: dict[str, Any] | None = None,
+) -> bytes:
+    """Empacota dossiê EUDR (manifest TRACES NT, GeoJSON RFC 7946, JSON/HTML e SHA256SUMS) em ZIP."""
+    import hashlib
+    import io
+    import json
+    import zipfile
+
+    eudr = dossier.get("eudr") or {}
+    lote_id = str(dossier.get("lote_id") or "LOTE")
+    block = dossier.get("ledger_block") or {}
+    geometry = geojson_geometry or eudr.get("geojson_geometry") or {
+        "type": "Polygon",
+        "coordinates": [],
+    }
+
+    manifest = {
+        "standard": "EU_EUDR_2023_1115_PRE_DDS",
+        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "lote_id": lote_id,
+        "car_code": eudr.get("car_code"),
+        "cultura": eudr.get("cultura", "soja"),
+        "eudr_cutoff_date": eudr.get("eudr_cutoff_date", "2020-12-31"),
+        "status": eudr.get("status", "pendente_validacao_eudr"),
+        "dds_hash_sha256": eudr.get("dds_hash_sha256"),
+        "official_satellite_verified": bool(eudr.get("official_satellite_verified", False)),
+        "ledger_block_index": block.get("index"),
+        "ledger_block_hash": block.get("hash"),
+        "human_approval_required": bool(dossier.get("human_approval_required", True)),
+        "note": "Pacote pré-DDS gerado pelo AgroLog OS para revisão e submissão humana no EU TRACES NT.",
+    }
+
+    feature_collection = {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "properties": {
+                    "lote_id": lote_id,
+                    "car_code": eudr.get("car_code"),
+                    "cultura": eudr.get("cultura", "soja"),
+                    "area_ha_estimada": eudr.get("area_ha_estimada"),
+                    "area_ha_declarada": eudr.get("area_ha_declarada"),
+                    "status": eudr.get("status"),
+                    "official_satellite_verified": bool(eudr.get("official_satellite_verified", False)),
+                },
+                "geometry": geometry,
+            }
+        ],
+    }
+
+    files: dict[str, bytes] = {
+        "manifest_traces_nt.json": json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8"),
+        "geometry.geojson": json.dumps(feature_collection, ensure_ascii=False, indent=2).encode("utf-8"),
+        "dossier.json": json.dumps(dossier, ensure_ascii=False, indent=2).encode("utf-8"),
+        "dossier.html": render_dossier_html(dossier).encode("utf-8"),
+    }
+    sums_lines = [
+        f"{hashlib.sha256(content).hexdigest()}  {filename}"
+        for filename, content in sorted(files.items())
+    ]
+    files["SHA256SUMS.txt"] = ("\n".join(sums_lines) + "\n").encode("utf-8")
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for filename, content in sorted(files.items()):
+            zf.writestr(filename, content)
+    return buf.getvalue()
+
+
 class DossierRequest(BaseModel):
     lote_id: str = Field(min_length=1, max_length=64)
     nfe_relative_path: str | None = None
@@ -186,7 +258,7 @@ class AgroLogCopilotOrchestrator:
             raise ValueError(f"Expected .xml file, got {path.suffix.lower()}")
         return path.read_text(encoding="utf-8-sig", errors="replace")
 
-    def run_dossier(self, req: DossierRequest) -> dict[str, Any]:
+    def run_dossier(self, req: DossierRequest, *, tenant_id: str = "default") -> dict[str, Any]:
         steps: list[dict[str, Any]] = []
         alerts: list[str] = []
         human_reasons: list[str] = []
@@ -503,6 +575,7 @@ class AgroLogCopilotOrchestrator:
                 cultura=str(req.eudr_input.get("cultura", "soja")),
                 lote_id=req.lote_id,
             )
+            eudr_result["geojson_geometry"] = req.eudr_input.get("geojson_geometry") or {}
             if not eudr_result.get("compliant_geometry"):
                 alerts.extend([f"EUDR: {e}" for e in eudr_result.get("errors", [])])
             human_reasons.append("Pré-DDS EUDR exige verificação satelital oficial e revisão humana")
@@ -554,10 +627,11 @@ class AgroLogCopilotOrchestrator:
             "human_approval_required": human_approval_required,
             "human_review_reasons": list(dict.fromkeys(human_reasons)),
             "ledger_block": ledger_block,
+            "tenant_id": tenant_id,
             "steps": steps,
         }
         if self.store is not None:
-            self.store.save_dossier(result)
+            self.store.save_dossier(result, tenant_id=tenant_id)
         return result
 
     def invoke_mcp_tool(

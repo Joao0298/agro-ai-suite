@@ -101,6 +101,76 @@ def mask_access_key(value: str | None) -> str | None:
     return "[KEY_REDACTED]"
 
 
+_VALID_UF_CODES = frozenset({
+    "11", "12", "13", "14", "15", "16", "17",
+    "21", "22", "23", "24", "25", "26", "27", "28", "29",
+    "31", "32", "33", "35",
+    "41", "42", "43",
+    "50", "51", "52", "53",
+})
+_AGRO_NCM_PREFIXES = ("1201", "1005", "1208", "2304", "1507", "0901", "1001", "1006")
+
+
+def validar_cnpj_dv(cnpj: str | None) -> bool:
+    """Valida os 2 dígitos verificadores de um CNPJ de 14 dígitos."""
+    if not cnpj:
+        return False
+    digits = _DIGITS_RE.sub("", cnpj)
+    if len(digits) != 14 or len(set(digits)) == 1:
+        return False
+
+    def _calc_dv(base: str, weights: list[int]) -> int:
+        total = sum(int(d) * w for d, w in zip(base, weights, strict=True))
+        rem = total % 11
+        return 0 if rem < 2 else 11 - rem
+
+    dv1 = _calc_dv(digits[:12], [5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2])
+    dv2 = _calc_dv(digits[:12] + str(dv1), [6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2])
+    return digits[-2:] == f"{dv1}{dv2}"
+
+
+def validar_chave_acesso_mod11(chave: str | None) -> dict[str, Any]:
+    """Valida chave de acesso SEFAZ (44 dígitos) por Módulo 11, UF, modelo (55/57) e CNPJ embutido."""
+    if not chave:
+        return {
+            "chave_len": 0,
+            "chave_mod11_valid": None,
+            "uf_code_valid": None,
+            "modelo": None,
+            "modelo_valid": None,
+            "embedded_cnpj_valid": None,
+        }
+    cleaned = re.sub(r"^(NFe|CTe)", "", chave.strip(), flags=re.IGNORECASE)
+    digits = _DIGITS_RE.sub("", cleaned)
+    if len(digits) != 44:
+        return {
+            "chave_len": len(digits),
+            "chave_mod11_valid": None,
+            "uf_code_valid": None,
+            "modelo": None,
+            "modelo_valid": None,
+            "embedded_cnpj_valid": None,
+        }
+
+    weights = [2, 3, 4, 5, 6, 7, 8, 9]
+    total = 0
+    for idx, ch in enumerate(reversed(digits[:43])):
+        total += int(ch) * weights[idx % 8]
+    rem = total % 11
+    expected_dv = 0 if rem in (0, 1) else 11 - rem
+    uf_code = digits[:2]
+    modelo = digits[20:22]
+    embedded_cnpj = digits[6:20]
+    return {
+        "chave_len": 44,
+        "chave_mod11_valid": int(digits[43]) == expected_dv,
+        "uf_code_valid": uf_code in _VALID_UF_CODES,
+        "modelo": modelo,
+        "modelo_valid": modelo in {"55", "57"},
+        "embedded_cnpj_valid": validar_cnpj_dv(embedded_cnpj),
+    }
+
+
 def _safe_parse_xml(xml_content: str) -> StdET.Element:
     if not isinstance(xml_content, str) or not xml_content.strip():
         raise ValueError("XML content must be a non-empty string")
@@ -152,8 +222,12 @@ def parse_nfe_xml(xml_content: str) -> dict[str, Any]:
 
     warnings: list[str] = []
     ide = _find_child(inf_nfe, "ide")
-    emit = _extract_party(_find_child(inf_nfe, "emit"), "enderEmit")
-    dest = _extract_party(_find_child(inf_nfe, "dest"), "enderDest")
+    emit_node = _find_child(inf_nfe, "emit")
+    dest_node = _find_child(inf_nfe, "dest")
+    emit_raw_cnpj = _child_text(emit_node, "CNPJ")
+    dest_raw_cnpj = _child_text(dest_node, "CNPJ")
+    emit = _extract_party(emit_node, "enderEmit")
+    dest = _extract_party(dest_node, "enderDest")
 
     numero_nf = _child_text(ide, "nNF")
     serie = _child_text(ide, "serie")
@@ -167,19 +241,48 @@ def parse_nfe_xml(xml_content: str) -> dict[str, Any]:
         raw_key = ch_nfe.text.strip() if ch_nfe is not None and ch_nfe.text else None
 
     itens: list[dict[str, Any]] = []
+    cfop_list: list[str] = []
+    ncm_agro = False
     for det in _find_all_children(inf_nfe, "det"):
         prod = _find_child(det, "prod")
         if prod is None:
             continue
+        ncm = _child_text(prod, "NCM")
+        cfop = _child_text(prod, "CFOP")
+        if cfop and cfop not in cfop_list:
+            cfop_list.append(cfop)
+        if ncm:
+            ncm_digits = _DIGITS_RE.sub("", ncm)
+            if any(ncm_digits.startswith(p) for p in _AGRO_NCM_PREFIXES):
+                ncm_agro = True
         itens.append({
             "descricao": _child_text(prod, "xProd"),
-            "ncm": _child_text(prod, "NCM"),
+            "ncm": ncm,
+            "cfop": cfop,
             "quantidade": _to_float(_child_text(prod, "qCom")),
             "unidade": _child_text(prod, "uCom"),
             "valor_brl": _to_float(_child_text(prod, "vProd")),
         })
     if not itens:
         warnings.append("Nenhum item <det>/<prod> encontrado")
+
+    chave_check = validar_chave_acesso_mod11(raw_key)
+    emit_cnpj_ok = validar_cnpj_dv(emit_raw_cnpj) if (emit_raw_cnpj and len(_DIGITS_RE.sub("", emit_raw_cnpj)) == 14) else None
+    dest_cnpj_ok = validar_cnpj_dv(dest_raw_cnpj) if (dest_raw_cnpj and len(_DIGITS_RE.sub("", dest_raw_cnpj)) == 14) else None
+    if chave_check["chave_mod11_valid"] is False:
+        warnings.append("Chave NF-e com dígito verificador Módulo 11 inválido")
+    if emit_cnpj_ok is False:
+        warnings.append("CNPJ do emitente com dígito verificador inválido")
+    if dest_cnpj_ok is False:
+        warnings.append("CNPJ do destinatário com dígito verificador inválido")
+
+    fiscal_validation = {
+        **chave_check,
+        "emitente_cnpj_valid": emit_cnpj_ok,
+        "destinatario_cnpj_valid": dest_cnpj_ok,
+        "cfop_list": cfop_list,
+        "ncm_agro_detected": ncm_agro,
+    }
 
     transp = _find_child(inf_nfe, "transp")
     peso_bruto_kg = 0.0
@@ -221,6 +324,7 @@ def parse_nfe_xml(xml_content: str) -> dict[str, Any]:
         "peso_liquido_kg": round(peso_liquido_kg, 3) if has_peso_l else None,
         "valor_total_brl": round(valor_total_brl, 2) if valor_total_brl is not None else None,
         "metadados_romaneio": metadados_romaneio,
+        "fiscal_validation": fiscal_validation,
         "validation_warnings": warnings,
         "requires_human_review": True,
     }
@@ -290,6 +394,16 @@ def parse_cte_xml(xml_content: str) -> dict[str, Any]:
         ch_cte = _find_descendant(root, "chCTe")
         raw_key = ch_cte.text.strip() if ch_cte is not None and ch_cte.text else None
 
+    chave_check = validar_chave_acesso_mod11(raw_key)
+    if chave_check["chave_mod11_valid"] is False:
+        warnings.append("Chave CT-e com dígito verificador Módulo 11 inválido")
+
+    fiscal_validation = {
+        **chave_check,
+        "cfop_list": [],
+        "ncm_agro_detected": None,
+    }
+
     return {
         "document_type": "cte",
         "numero_ct": numero_ct,
@@ -302,6 +416,7 @@ def parse_cte_xml(xml_content: str) -> dict[str, Any]:
         "produto_predominante": produto_predominante,
         "peso_kg": round(peso_kg, 3) if peso_kg is not None else None,
         "chaves_nfe_mascaradas": chaves_nfe_mascaradas,
+        "fiscal_validation": fiscal_validation,
         "validation_warnings": warnings,
         "requires_human_review": True,
     }

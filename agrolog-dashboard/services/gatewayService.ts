@@ -1,5 +1,5 @@
 /**
- * Typed client for the unified AgroLog OS FastAPI Gateway (v2.1.0).
+ * Typed client for the unified AgroLog OS FastAPI Gateway (v3.0.0).
  */
 
 const RAW_BASE_URL = (import.meta.env.VITE_GATEWAY_URL as string | undefined) || '';
@@ -9,6 +9,7 @@ export interface GatewayAuthConfig {
   apiKey?: string;
   bearerToken?: string;
   actorId?: string;
+  tenantId?: string;
 }
 
 let defaultAuth: GatewayAuthConfig = {};
@@ -29,9 +30,11 @@ function buildHeaders(auth?: GatewayAuthConfig, extra?: HeadersInit): Headers {
   const apiKey = auth?.apiKey ?? defaultAuth.apiKey;
   const bearerToken = auth?.bearerToken ?? defaultAuth.bearerToken;
   const actorId = auth?.actorId ?? defaultAuth.actorId;
+  const tenantId = auth?.tenantId ?? defaultAuth.tenantId;
   if (apiKey) headers.set('X-API-Key', apiKey);
   if (bearerToken) headers.set('Authorization', `Bearer ${bearerToken}`);
   if (actorId) headers.set('X-Actor-Id', actorId);
+  if (tenantId) headers.set('X-Tenant-Id', tenantId);
   return headers;
 }
 
@@ -69,10 +72,12 @@ export interface GatewayHealth {
 export interface GatewayStatus {
   status: string;
   version: string;
+  tenant_id?: string;
   storage_backend?: string;
   auth_enforced: boolean;
   jwt_configured?: boolean;
   ai_configured: boolean;
+  whatsapp_webhook_hmac?: boolean;
   skills_loaded: number;
   sandbox_files: number;
   ledger_blocks: number;
@@ -85,6 +90,7 @@ export interface ActorIdentity {
   role: string;
   authenticated: boolean;
   auth_method: string;
+  tenant_id?: string;
 }
 
 export interface SkillSummary {
@@ -112,14 +118,91 @@ export interface ApprovalRecord {
   requested_by?: string | null;
   decided_by?: string | null;
   created_at: string;
+  tenant_id?: string;
 }
 
 export interface LearningInsights {
+  tenant_id?: string;
   total_events: number;
   approval_rate_pct: number | null;
   top_alerts: { tag: string; count: number }[];
   recommendations: string[];
   persisted: boolean;
+}
+
+export interface RoiSummary {
+  tenant_id: string;
+  dossiers_audited: number;
+  erp_orders_ingested: number;
+  iot_readings_ingested: number;
+  high_moisture_alerts: number;
+  weight_divergences_caught: number;
+  eudr_validations: number;
+  approvals_pending: number;
+  approvals_approved: number;
+  approvals_rejected: number;
+  approvals_decided: number;
+  approval_rate_pct: number | null;
+  protected_value_brl: number;
+  breakdown_brl: Record<string, number>;
+  indicative_estimate: boolean;
+}
+
+export interface ArbitrageRankingRow {
+  rank: number;
+  porto_id: string;
+  porto_nome: string;
+  uf: string;
+  distancia_km: number;
+  frete_viagem_brl: number;
+  piso_minimo_antt_brl: number;
+  abaixo_piso_antt: boolean;
+  fila_estimada_h: number;
+  paridade_liquida_brl_saca: number;
+  receita_liquida_lote_brl: number;
+}
+
+export interface ArbitrageResult {
+  origem: string;
+  cambio_brl_usd_utilizado: number;
+  ganho_vs_pior_brl_saca: number;
+  ganho_total_lote_brl: number;
+  melhor_corredor: ArbitrageRankingRow;
+  ranking: ArbitrageRankingRow[];
+  sensitivity: {
+    grid_3x3: {
+      cambio_delta_pct: number;
+      fob_delta_pct: number;
+      cambio_brl_usd: number;
+      fob_usd_tonelada: number;
+      paridade_liquida_brl_saca: number;
+    }[];
+    stress_frete_plus_10_pct_brl_saca: number;
+  };
+  note: string;
+}
+
+export interface VrpSolveResult {
+  deterministic: boolean;
+  algorithm: string;
+  vehicles_used: number;
+  baseline_distance_km: number;
+  optimized_distance_km: number;
+  savings_km: number;
+  savings_percentage: number;
+  estimated_cost_brl: number;
+  antt_floor_total_brl: number;
+  explanation?: string;
+  routes: {
+    route_id: string;
+    vehicle_id: string;
+    load_ton: number;
+    utilization_pct: number;
+    distance_km: number;
+    duration_hours: number;
+    antt_floor_brl: number;
+    stops: { sequence: number; order_id: string; address: string; demand_ton: number; on_time: boolean }[];
+  }[];
 }
 
 export const getGatewayHealth = (auth?: GatewayAuthConfig) => requestJson<GatewayHealth>('/health', {}, auth);
@@ -129,7 +212,7 @@ export const getSkills = (auth?: GatewayAuthConfig) => requestJson<{ skills: Ski
 export const getSandboxFiles = (auth?: GatewayAuthConfig) =>
   requestJson<{ files: SandboxFile[]; count: number }>('/api/v1/sandbox/files', {}, auth);
 export const getApprovals = (status?: string, auth?: GatewayAuthConfig) =>
-  requestJson<{ approvals: ApprovalRecord[] }>(
+  requestJson<{ approvals: ApprovalRecord[]; tenant_id?: string }>(
     status ? `/approvals?status=${encodeURIComponent(status)}` : '/approvals',
     {},
     auth
@@ -172,6 +255,24 @@ export const exportDossierHtml = async (loteId: string, auth?: GatewayAuthConfig
     throw new Error(detail);
   }
   return text;
+};
+export const downloadEudrPackageZip = async (loteId: string, auth?: GatewayAuthConfig): Promise<Blob> => {
+  const res = await fetch(
+    `${BASE_URL}/api/v1/dossier/${encodeURIComponent(loteId)}/eudr-package`,
+    { headers: buildHeaders(auth, { Accept: 'application/zip' }) }
+  );
+  if (!res.ok) {
+    const text = await res.text();
+    let detail = text || `HTTP ${res.status}`;
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed?.detail) detail = parsed.detail;
+    } catch {
+      // plain text error
+    }
+    throw new Error(detail);
+  }
+  return res.blob();
 };
 export const getDossiers = (auth?: GatewayAuthConfig) =>
   requestJson<{ dossiers: Record<string, unknown>[]; count: number }>('/api/v1/dossiers', {}, auth);
@@ -225,6 +326,15 @@ export const extractOrderAI = <T = Record<string, unknown>>(documentText: string
     { method: 'POST', body: JSON.stringify({ document_text: documentText }) },
     auth
   );
+export const ocrWeighbillMedia = (
+  payload: { content_base64: string; mime_type: string; filename?: string; lote_id?: string },
+  auth?: GatewayAuthConfig
+) =>
+  requestJson<Record<string, unknown>>(
+    '/api/v1/ai/ocr-weighbill',
+    { method: 'POST', body: JSON.stringify(payload) },
+    auth
+  );
 export const predictRouteAI = <T = Record<string, unknown>>(orders: Record<string, unknown>[], auth?: GatewayAuthConfig) =>
   requestJson<T>(
     '/api/v1/ai/predict-route',
@@ -237,6 +347,34 @@ export const getCropPredictionAI = <T = Record<string, unknown>>(region: string,
     { method: 'POST', body: JSON.stringify({ region, crop_type: cropType }) },
     auth
   );
+
+export const runMultiPortArbitrage = (payload: Record<string, unknown>, auth?: GatewayAuthConfig) =>
+  requestJson<ArbitrageResult>(
+    '/api/v1/arbitrage/multi-port',
+    { method: 'POST', body: JSON.stringify(payload) },
+    auth
+  );
+
+export const solveVrpDeterministic = (payload: Record<string, unknown>, auth?: GatewayAuthConfig) =>
+  requestJson<VrpSolveResult>(
+    '/api/v1/vrp/solve',
+    { method: 'POST', body: JSON.stringify(payload) },
+    auth
+  );
+
+export const getRoiAnalytics = (auth?: GatewayAuthConfig) =>
+  requestJson<RoiSummary>('/api/v1/analytics/roi', {}, auth);
+
+export const exportRoiCsv = async (auth?: GatewayAuthConfig): Promise<string> => {
+  const res = await fetch(`${BASE_URL}/api/v1/analytics/roi/export?format=csv`, {
+    headers: buildHeaders(auth, { Accept: 'text/csv' }),
+  });
+  const text = await res.text();
+  if (!res.ok) {
+    throw new Error(text || `HTTP ${res.status}`);
+  }
+  return text;
+};
 
 export const uploadSandboxFile = (
   filename: string,
@@ -268,4 +406,3 @@ export const ingestErpOrder = (payload: Record<string, unknown>, auth?: GatewayA
 
 export const getErpOrders = (auth?: GatewayAuthConfig) =>
   requestJson<{ orders: Record<string, unknown>[]; count: number }>('/api/v1/erp/orders', {}, auth);
-
