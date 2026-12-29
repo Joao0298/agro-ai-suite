@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ActorIdentity,
   ApprovalRecord,
   GatewayHealth,
   GatewayStatus,
@@ -9,6 +10,7 @@ import {
   decideApproval,
   exportDossierHtml,
   getApprovals,
+  getAuthMe,
   getConfiguredGatewayAuth,
   getGatewayHealth,
   getGatewayStatus,
@@ -40,7 +42,9 @@ const DEFAULT_EUDR_GEOJSON = JSON.stringify(
 const CopilotGatewayHub: React.FC = () => {
   const initialAuth = getConfiguredGatewayAuth();
   const [apiKeyInput, setApiKeyInput] = useState<string>(initialAuth.apiKey || '');
+  const [bearerInput, setBearerInput] = useState<string>(initialAuth.bearerToken || '');
   const [actorInput, setActorInput] = useState<string>(initialAuth.actorId || '');
+  const [identity, setIdentity] = useState<ActorIdentity | null>(null);
   const [health, setHealth] = useState<GatewayHealth | null>(null);
   const [status, setStatus] = useState<GatewayStatus | null>(null);
   const [offlineError, setOfflineError] = useState<string | null>(null);
@@ -80,17 +84,20 @@ const CopilotGatewayHub: React.FC = () => {
     } catch (err: any) {
       setHealth(null);
       setStatus(null);
+      setIdentity(null);
       setOfflineError(err?.message || 'Gateway offline');
       return;
     }
 
     try {
-      const [st, f, a, l] = await Promise.all([
+      const [me, st, f, a, l] = await Promise.all([
+        getAuthMe(),
         getGatewayStatus(),
         getSandboxFiles(),
         getApprovals(),
         getLearningInsights(),
       ]);
+      setIdentity(me);
       setStatus(st);
       setAuthError(null);
       setFiles(f.files || []);
@@ -105,6 +112,7 @@ const CopilotGatewayHub: React.FC = () => {
       if (wb && !weighbillPath) setWeighbillPath(wb.relative_path);
     } catch (err: any) {
       setStatus(null);
+      setIdentity(null);
       setAuthError(err?.message || 'Falha de autenticação ao consultar o Gateway.');
     }
   };
@@ -117,6 +125,7 @@ const CopilotGatewayHub: React.FC = () => {
     e.preventDefault();
     configureGatewayAuth({
       apiKey: apiKeyInput.trim() || undefined,
+      bearerToken: bearerInput.trim() || undefined,
       actorId: actorInput.trim() || undefined,
     });
     if (actorInput.trim()) {
@@ -239,9 +248,9 @@ const CopilotGatewayHub: React.FC = () => {
     <div className="p-6 space-y-6">
       <div className="bg-card border border-border rounded-lg p-5 flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h2 className="text-xl font-bold text-foreground">Copilot Gateway Hub (API Real v2.1)</h2>
+          <h2 className="text-xl font-bold text-foreground">Copilot Gateway Hub (API Real v2.2)</h2>
           <p className="text-sm text-muted-foreground mt-1">
-            Conecta o painel React diretamente aos servidores MCP, HumanGate SQLite, Gemini backend seguro, EUDR, Hierarquia Multi-Agente e Ledger SHA-256.
+            Conecta o painel React aos servidores MCP, HumanGate (SQLite/PostgreSQL), RBAC (API Key/JWT), Gemini backend seguro, EUDR, Hierarquia e Ledger SHA-256.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -252,6 +261,16 @@ const CopilotGatewayHub: React.FC = () => {
           >
             {health ? `Gateway Online v${health.version}` : 'Gateway Offline'}
           </span>
+          {health?.storage_backend && (
+            <span className="px-3 py-1 rounded-full text-xs font-semibold bg-blue-500/20 text-blue-300">
+              DB: {health.storage_backend}
+            </span>
+          )}
+          {identity && (
+            <span className="px-3 py-1 rounded-full text-xs font-semibold bg-muted text-foreground">
+              {identity.actor_id} ({identity.role}/{identity.auth_method})
+            </span>
+          )}
           {health && (
             <span
               className={`px-3 py-1 rounded-full text-xs font-semibold ${
@@ -278,19 +297,30 @@ const CopilotGatewayHub: React.FC = () => {
         onSubmit={handleApplyAuth}
         className="bg-card border border-border rounded-lg p-4 flex flex-wrap items-end gap-3 text-sm"
       >
-        <label className="space-y-1 flex-1 min-w-[200px]">
-          <span className="text-xs text-muted-foreground">API Key RBAC (opcional — apenas em memória)</span>
+        <label className="space-y-1 flex-1 min-w-[180px]">
+          <span className="text-xs text-muted-foreground">API Key RBAC (opcional)</span>
           <input
             type="password"
             autoComplete="off"
             value={apiKeyInput}
             onChange={(e) => setApiKeyInput(e.target.value)}
-            placeholder="X-API-Key quando AGROLOG_ENFORCE_AUTH=true"
+            placeholder="X-API-Key"
             className="w-full px-3 py-2 rounded border border-border bg-background"
           />
         </label>
-        <label className="space-y-1 w-52">
-          <span className="text-xs text-muted-foreground">Actor ID (auditoria)</span>
+        <label className="space-y-1 flex-1 min-w-[180px]">
+          <span className="text-xs text-muted-foreground">Bearer JWT (OAuth2/Supabase)</span>
+          <input
+            type="password"
+            autoComplete="off"
+            value={bearerInput}
+            onChange={(e) => setBearerInput(e.target.value)}
+            placeholder="Authorization: Bearer ..."
+            className="w-full px-3 py-2 rounded border border-border bg-background"
+          />
+        </label>
+        <label className="space-y-1 w-48">
+          <span className="text-xs text-muted-foreground">Actor ID (local)</span>
           <input
             type="text"
             autoComplete="username"

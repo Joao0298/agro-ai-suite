@@ -7,6 +7,7 @@ const BASE_URL = RAW_BASE_URL.replace(/\/+$/, '');
 
 export interface GatewayAuthConfig {
   apiKey?: string;
+  bearerToken?: string;
   actorId?: string;
 }
 
@@ -26,8 +27,10 @@ function buildHeaders(auth?: GatewayAuthConfig, extra?: HeadersInit): Headers {
     headers.set('Content-Type', 'application/json');
   }
   const apiKey = auth?.apiKey ?? defaultAuth.apiKey;
+  const bearerToken = auth?.bearerToken ?? defaultAuth.bearerToken;
   const actorId = auth?.actorId ?? defaultAuth.actorId;
   if (apiKey) headers.set('X-API-Key', apiKey);
+  if (bearerToken) headers.set('Authorization', `Bearer ${bearerToken}`);
   if (actorId) headers.set('X-Actor-Id', actorId);
   return headers;
 }
@@ -59,19 +62,29 @@ async function requestJson<T>(
 export interface GatewayHealth {
   status: string;
   version: string;
+  storage_backend?: string;
   ai_configured: boolean;
 }
 
 export interface GatewayStatus {
   status: string;
   version: string;
+  storage_backend?: string;
   auth_enforced: boolean;
+  jwt_configured?: boolean;
   ai_configured: boolean;
   skills_loaded: number;
   sandbox_files: number;
   ledger_blocks: number;
   dossiers_stored: number;
   learning_events: number;
+}
+
+export interface ActorIdentity {
+  actor_id: string;
+  role: string;
+  authenticated: boolean;
+  auth_method: string;
 }
 
 export interface SkillSummary {
@@ -111,6 +124,7 @@ export interface LearningInsights {
 
 export const getGatewayHealth = (auth?: GatewayAuthConfig) => requestJson<GatewayHealth>('/health', {}, auth);
 export const getGatewayStatus = (auth?: GatewayAuthConfig) => requestJson<GatewayStatus>('/api/v1/status', {}, auth);
+export const getAuthMe = (auth?: GatewayAuthConfig) => requestJson<ActorIdentity>('/api/v1/auth/me', {}, auth);
 export const getSkills = (auth?: GatewayAuthConfig) => requestJson<{ skills: SkillSummary[] }>('/skills', {}, auth);
 export const getSandboxFiles = (auth?: GatewayAuthConfig) =>
   requestJson<{ files: SandboxFile[]; count: number }>('/api/v1/sandbox/files', {}, auth);

@@ -182,6 +182,10 @@
           <input id="auth-key" type="password" placeholder="X-API-Key (em memória)" autocomplete="off" />
         </div>
         <div class="field">
+          <label for="auth-bearer">Bearer JWT (opcional)</label>
+          <input id="auth-bearer" type="password" placeholder="Authorization: Bearer ..." autocomplete="off" />
+        </div>
+        <div class="field">
           <label for="auth-actor">Actor ID (auditoria)</label>
           <input id="auth-actor" type="text" placeholder="operador.agrolog" autocomplete="username" />
         </div>
@@ -542,10 +546,11 @@
       };
       const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[m]));
 
-      const authState = { apiKey: '', actorId: '' };
+      const authState = { apiKey: '', bearerToken: '', actorId: '' };
       const apiFetch = (url, opts = {}) => {
         const headers = new Headers(opts.headers || {});
         if (authState.apiKey) headers.set('X-API-Key', authState.apiKey);
+        if (authState.bearerToken) headers.set('Authorization', `Bearer ${authState.bearerToken}`);
         if (authState.actorId) headers.set('X-Actor-Id', authState.actorId);
         return fetch(url, { ...opts, headers });
       };
@@ -553,6 +558,7 @@
       $('#auth-form').addEventListener('submit', e => {
         e.preventDefault();
         authState.apiKey = $('#auth-key').value.trim();
+        authState.bearerToken = $('#auth-bearer').value.trim();
         authState.actorId = $('#auth-actor').value.trim();
         if (authState.actorId) $('#a-operator').value = authState.actorId;
         announce('Credenciais atualizadas em memória.');

@@ -66,12 +66,13 @@ class AgroLogOrchestrator:
         sandbox: Any = None,
         ledger: Any = None,
         gate_db_path: Optional[Path | str] = None,
+        gate_database_url: Optional[str] = None,
         learning_engine: Optional[ContinuousLearningEngine] = None,
         ptax_fetcher: Optional[Callable[[str, float], dict[str, Any]]] = None,
         weather_fetcher: Optional[Callable[[str, float], dict[str, Any]]] = None,
     ) -> None:
         self.skills: Dict[str, SkillDefinition] = load_skills(skills_dir)
-        self.gate = HumanGate(db_path=gate_db_path)
+        self.gate = HumanGate(db_path=gate_db_path, database_url=gate_database_url)
         self.sandbox = sandbox
         self.ledger = ledger
         self.learning_engine = learning_engine or ContinuousLearningEngine()

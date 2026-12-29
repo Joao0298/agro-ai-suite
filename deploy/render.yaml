@@ -1,0 +1,39 @@
+# Blueprint Render.com para AgroLog OS v2.2 (Gateway + Postgres + Dashboard)
+databases:
+  - name: agrolog-postgres
+    plan: starter
+    databaseName: agrolog
+    user: agrolog
+
+services:
+  - type: web
+    name: agrolog-gateway
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    envVars:
+      - key: AGROLOG_ENV
+        value: production
+      - key: AGROLOG_ENFORCE_AUTH
+        value: "true"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: agrolog-postgres
+          property: connectionString
+      - key: AGROLOG_JWT_SECRET
+        generateValue: true
+      - key: AGROLOG_METRICS_TOKEN
+        generateValue: true
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: AGROLOG_CORS_ORIGINS
+        sync: false
+
+  - type: web
+    name: agrolog-dashboard
+    runtime: static
+    buildCommand: cd agrolog-dashboard && npm ci && npm run build
+    staticPublishPath: ./agrolog-dashboard/dist
+    envVars:
+      - key: VITE_GATEWAY_URL
+        sync: false

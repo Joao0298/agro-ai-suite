@@ -6,10 +6,16 @@ services:
     ports:
       - "8000:8000"
     environment:
+      AGROLOG_ENV: ${AGROLOG_ENV:-development}
+      DATABASE_URL: ${DATABASE_URL:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       AGROLOG_GEMINI_MODEL: ${AGROLOG_GEMINI_MODEL:-gemini-helium}
       AGROLOG_ENFORCE_AUTH: ${AGROLOG_ENFORCE_AUTH:-false}
       AGROLOG_API_KEYS: ${AGROLOG_API_KEYS:-}
+      AGROLOG_JWT_SECRET: ${AGROLOG_JWT_SECRET:-}
+      AGROLOG_JWT_ISSUER: ${AGROLOG_JWT_ISSUER:-}
+      AGROLOG_JWT_AUDIENCE: ${AGROLOG_JWT_AUDIENCE:-}
+      AGROLOG_METRICS_TOKEN: ${AGROLOG_METRICS_TOKEN:-}
       AGROLOG_CORS_ORIGINS: ${AGROLOG_CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
     volumes:
       - agrolog_data:/app/data
@@ -26,5 +32,23 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  postgres:
+    image: postgres:16-alpine
+    profiles: ["postgres"]
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-agrolog}
+      POSTGRES_USER: ${POSTGRES_USER:-agrolog}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_locally}
+    volumes:
+      - agrolog_pgdata:/var/lib/postgresql/data
+      - ./migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-agrolog} -d ${POSTGRES_DB:-agrolog}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
 volumes:
   agrolog_data:
+  agrolog_pgdata:

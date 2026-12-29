@@ -1,0 +1,15 @@
+# Overlay de produção: docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+services:
+  gateway:
+    environment:
+      AGROLOG_ENV: production
+      AGROLOG_ENFORCE_AUTH: "true"
+      DATABASE_URL: postgresql://${POSTGRES_USER:-agrolog}:${POSTGRES_PASSWORD:?Defina POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-agrolog}
+      AGROLOG_JWT_SECRET: ${AGROLOG_JWT_SECRET:?Defina AGROLOG_JWT_SECRET}
+      AGROLOG_METRICS_TOKEN: ${AGROLOG_METRICS_TOKEN:?Defina AGROLOG_METRICS_TOKEN}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    profiles: !reset []

@@ -21,6 +21,7 @@ COPY agrochain-mcp ./agrochain-mcp
 COPY agrologistics-mcp ./agrologistics-mcp
 COPY agents ./agents
 COPY gateway ./gateway
+COPY migrations ./migrations
 
 RUN pip install --no-deps -e ./agrolog-mcp -e ./agrolob-mcp -e ./arquivos-baixados-mcp -e ./agrolog-copilot && \
     useradd --create-home --shell /usr/sbin/nologin appuser && \

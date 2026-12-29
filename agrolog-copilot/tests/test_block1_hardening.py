@@ -50,7 +50,7 @@ def test_health_is_minimal_and_status_requires_rbac(tmp_path: Path) -> None:
     health = client.get("/health")
     assert health.status_code == 200
     body = health.json()
-    assert set(body.keys()) == {"status", "version", "ai_configured"}
+    assert set(body.keys()) == {"status", "version", "storage_backend", "ai_configured"}
 
     assert client.get("/api/v1/status").status_code == 401
     st = client.get("/api/v1/status", headers={"X-API-Key": "vw-key"})

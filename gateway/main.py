@@ -1,18 +1,21 @@
-"""FastAPI Gateway unificado v2.1: agentes/skills + gate humano SQLite + RBAC + AI backend + EUDR + hierarquia + aprendizado contínuo."""
+"""FastAPI Gateway unificado v2.2: multi-backend (SQLite/PostgreSQL), RBAC+JWT, observabilidade Prometheus, AI backend, EUDR e hierarquia."""
 
 from __future__ import annotations
 
 from dataclasses import asdict
+import hmac
 import os
 from pathlib import Path
 import secrets
 import shutil
 import sys
+import time
 from typing import Any, Callable, Dict, Optional
+import uuid
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -31,20 +34,22 @@ from agents.orchestrator import AgroLogOrchestrator
 from agents.registry import list_skill_summaries
 from agrolog_copilot.adapters import get_adapters_status
 from agrolog_copilot.auth import RBACManager
-from agrolog_copilot.ledger import AuditLedger
+from agrolog_copilot.ledger import create_audit_ledger
 from agrolog_copilot.orchestrator import (
     AgroLogCopilotOrchestrator,
     DossierRequest,
     render_dossier_html,
 )
-from agrolog_copilot.store import SQLiteCopilotStore
+from agrolog_copilot.store import create_copilot_store
 from agrolog_mcp.eudr import validar_conformidade_eudr
 from arquivos_baixados_mcp.sandbox import DownloadsSandbox
 from gateway.ai_service import AIServiceUnavailableError, AgroLogAIService
+from gateway.observability import MetricsRegistry, log_structured_event
 
 _COPILOT_ROOT = _REPO_ROOT / "agrolog-copilot"
 _STATIC_DIR = _COPILOT_ROOT / "src" / "agrolog_copilot" / "static"
 _SAMPLES_DIR = _COPILOT_ROOT / "samples"
+_APP_VERSION = "2.2.0"
 _DEFAULT_CORS_ORIGINS = [
     "http://localhost:3000",
     "http://127.0.0.1:3000",
@@ -128,8 +133,14 @@ def create_gateway_app(
     ledger_path: Path | None = None,
     *,
     db_path: Path | None = None,
+    database_url: str | None = None,
     enforce_auth: bool | None = None,
     api_keys: dict[str, tuple[str, str]] | None = None,
+    jwt_secret: str | None = None,
+    jwt_public_key: str | None = None,
+    jwt_issuer: str | None = None,
+    jwt_audience: str | None = None,
+    metrics_token: str | None = None,
     ai_service: AgroLogAIService | None = None,
     ptax_fetcher: Callable[[str, float], dict[str, Any]] | None = None,
     weather_fetcher: Callable[[str, float], dict[str, Any]] | None = None,
@@ -161,16 +172,33 @@ def create_gateway_app(
     else:
         resolved_db = resolved_ledger.parent / "agrolog_state.db"
 
+    resolved_db_url = (
+        database_url if database_url is not None else os.getenv("DATABASE_URL")
+    )
+    resolved_metrics_token = (
+        metrics_token if metrics_token is not None else (os.getenv("AGROLOG_METRICS_TOKEN") or "")
+    ).strip() or None
+
     sandbox = DownloadsSandbox(resolved_downloads)
-    ledger = AuditLedger(resolved_ledger)
-    store = SQLiteCopilotStore(resolved_db)
-    rbac = RBACManager(api_keys=api_keys, enforce=enforce_auth)
+    ledger = create_audit_ledger(resolved_ledger, database_url=resolved_db_url)
+    store = create_copilot_store(resolved_db, database_url=resolved_db_url)
+    storage_backend = getattr(store, "backend_name", "sqlite")
+    rbac = RBACManager(
+        api_keys=api_keys,
+        enforce=enforce_auth,
+        jwt_secret=jwt_secret,
+        jwt_public_key=jwt_public_key,
+        jwt_issuer=jwt_issuer,
+        jwt_audience=jwt_audience,
+    )
     resolved_ai_service = ai_service or AgroLogAIService()
+    metrics = MetricsRegistry()
     learning_engine = ContinuousLearningEngine(store=store)
     agent_orchestrator = AgroLogOrchestrator(
         sandbox=sandbox,
         ledger=ledger,
         gate_db_path=resolved_db,
+        gate_database_url=resolved_db_url,
         learning_engine=learning_engine,
         ptax_fetcher=ptax_fetcher,
         weather_fetcher=weather_fetcher,
@@ -184,7 +212,7 @@ def create_gateway_app(
     )
     hierarchy = HierarchicalAgentSystem(agent_orchestrator, learning_engine)
 
-    api = FastAPI(title="AgroLog OS Gateway", version="2.1.0")
+    api = FastAPI(title="AgroLog OS Gateway", version=_APP_VERSION)
     api.add_middleware(
         CORSMiddleware,
         allow_origins=_resolve_cors_origins(),
@@ -195,11 +223,40 @@ def create_gateway_app(
     api.state.ledger = ledger
     api.state.store = store
     api.state.rbac = rbac
+    api.state.metrics = metrics
+    api.state.metrics_token = resolved_metrics_token
     api.state.ai_service = resolved_ai_service
     api.state.learning_engine = learning_engine
     api.state.agent_orchestrator = agent_orchestrator
     api.state.copilot_orchestrator = copilot_orchestrator
     api.state.hierarchy = hierarchy
+
+    @api.middleware("http")
+    async def observability_middleware(request: Request, call_next: Callable[[Request], Any]):
+        req_id = (request.headers.get("X-Request-ID") or "").strip() or uuid.uuid4().hex[:16]
+        request.state.request_id = req_id
+        started = time.perf_counter()
+        metrics.inc_in_flight()
+        status_code = 500
+        try:
+            response = await call_next(request)
+            status_code = response.status_code
+            response.headers["X-Request-ID"] = req_id
+            return response
+        finally:
+            duration_s = time.perf_counter() - started
+            metrics.dec_in_flight()
+            route = request.scope.get("route")
+            route_label = getattr(route, "path", request.url.path)
+            metrics.observe_request(request.method, route_label, status_code, duration_s)
+            log_structured_event(
+                "http_request",
+                request_id=req_id,
+                method=request.method,
+                path=route_label,
+                status_code=status_code,
+                duration_ms=round(duration_s * 1000.0, 2),
+            )
 
     _base_html_headers = {
         "X-Content-Type-Options": "nosniff",
@@ -230,12 +287,48 @@ def create_gateway_app(
 
     @api.get("/health")
     def health() -> Dict[str, Any]:
-        """Liveness leve e sem vazamento de contagens internas."""
+        """Liveness probe leve e sem vazamento de contagens internas."""
         return {
             "status": "ok",
-            "version": "2.1.0",
+            "version": _APP_VERSION,
+            "storage_backend": storage_backend,
             "ai_configured": resolved_ai_service.is_configured(),
         }
+
+    @api.get("/ready")
+    def readiness() -> JSONResponse:
+        """Readiness probe validando conectividade do repositório de dados."""
+        db_ok = bool(store.ping())
+        payload = {
+            "status": "ready" if db_ok else "not_ready",
+            "version": _APP_VERSION,
+            "storage_backend": storage_backend,
+            "database_ok": db_ok,
+        }
+        return JSONResponse(payload, status_code=200 if db_ok else 503)
+
+    @api.get("/metrics", response_class=PlainTextResponse)
+    def prometheus_metrics(request: Request) -> PlainTextResponse:
+        """Exposição de métricas no formato Prometheus (protegida por token dedicado ou RBAC)."""
+        if resolved_metrics_token:
+            provided = (request.headers.get("X-Metrics-Token") or "").strip()
+            if not provided:
+                auth_header = (request.headers.get("Authorization") or "").strip()
+                if auth_header.lower().startswith("bearer "):
+                    provided = auth_header[7:].strip()
+            if not provided or not hmac.compare_digest(provided, resolved_metrics_token):
+                raise HTTPException(status_code=401, detail="Metrics token ausente ou inválido")
+        else:
+            rbac.authorize(request, ("viewer", "operator", "approver", "admin"))
+        return PlainTextResponse(
+            metrics.render_prometheus(),
+            media_type="text/plain; version=0.0.4; charset=utf-8",
+        )
+
+    @api.get("/api/v1/auth/me")
+    def auth_me(request: Request) -> Dict[str, Any]:
+        actor = rbac.authorize(request, ("viewer", "operator", "approver", "admin"))
+        return asdict(actor)
 
     @api.get("/api/v1/status")
     def status(request: Request) -> Dict[str, Any]:
@@ -243,8 +336,10 @@ def create_gateway_app(
         rbac.authorize(request, ("viewer", "operator", "approver", "admin"))
         return {
             "status": "ok",
-            "version": "2.1.0",
+            "version": _APP_VERSION,
+            "storage_backend": storage_backend,
             "auth_enforced": rbac.enforce,
+            "jwt_configured": rbac.jwt_configured,
             "ai_configured": resolved_ai_service.is_configured(),
             "skills_loaded": len(agent_orchestrator.skills),
             "sandbox_files": len(sandbox.list_files()),
@@ -328,12 +423,14 @@ def create_gateway_app(
         actor = rbac.authorize(request, ("approver", "admin"))
         decided_by = actor.actor_id if rbac.enforce else (body.decided_by or actor.actor_id)
         try:
-            return agent_orchestrator.execute_approved(
+            res = agent_orchestrator.execute_approved(
                 approval_id=approval_id,
                 decided_by=decided_by,
                 note=body.note,
                 enforce_segregation=rbac.enforce,
             )
+            metrics.inc_decision("approved")
+            return res
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         except KeyError as exc:
@@ -357,6 +454,7 @@ def create_gateway_app(
                 actor=decided_by,
                 feedback_note=body.note,
             )
+            metrics.inc_decision("rejected")
             return {"status": "REJECTED", "approval": asdict(req)}
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
