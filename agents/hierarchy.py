@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+import re
 import time
 from typing import Any
 
@@ -37,6 +38,11 @@ GLOBAL_TRENDS_KNOWLEDGE: list[dict[str, str]] = [
 ]
 
 
+def _has_keyword(text: str, keyword: str) -> bool:
+    """Casamento por fronteira de palavra para evitar falsos positivos (ex.: 'car' em 'carga')."""
+    return bool(re.search(rf"(?<!\w){re.escape(keyword)}(?!\w)", text))
+
+
 class ResearchAgent:
     """Agente pesquisador: relaciona tendências globais e lições do motor de aprendizado contínuo."""
 
@@ -48,11 +54,15 @@ class ResearchAgent:
         matched_trends = [
             {"id": t["id"], "topic": t["topic"], "rule": t["rule"]}
             for t in GLOBAL_TRENDS_KNOWLEDGE
-            if any(kw in q for kw in t["keywords"].split())
+            if any(_has_keyword(q, kw) for kw in t["keywords"].split())
         ]
         if not matched_trends:
             matched_trends = [
-                {"id": GLOBAL_TRENDS_KNOWLEDGE[2]["id"], "topic": GLOBAL_TRENDS_KNOWLEDGE[2]["topic"], "rule": GLOBAL_TRENDS_KNOWLEDGE[2]["rule"]}
+                {
+                    "id": GLOBAL_TRENDS_KNOWLEDGE[2]["id"],
+                    "topic": GLOBAL_TRENDS_KNOWLEDGE[2]["topic"],
+                    "rule": GLOBAL_TRENDS_KNOWLEDGE[2]["rule"],
+                }
             ]
         insights = self.learning_engine.get_insights()
         return {
@@ -73,21 +83,56 @@ class ArchitectAgent:
         q = research["objective"].lower()
         trend_ids = {t["id"] for t in research["applicable_trends"]}
 
-        if payload.get("xml_content") or payload.get("nfe_relative_path") or payload.get("raw_text") or "nfe" in q or "xml" in q:
+        if (
+            payload.get("xml_content")
+            or payload.get("nfe_relative_path")
+            or payload.get("raw_text")
+            or _has_keyword(q, "nfe")
+            or _has_keyword(q, "nf-e")
+            or _has_keyword(q, "xml")
+        ):
             specialists.append("agro-ingest-romaneio")
-        if payload.get("peso_bruto_kg") or payload.get("umidade_percentual") or "post_harvest_iot" in trend_ids or "romaneio" in q:
+        if (
+            payload.get("peso_bruto_kg") is not None
+            or payload.get("umidade_percentual") is not None
+            or "post_harvest_iot" in trend_ids
+            or _has_keyword(q, "romaneio")
+        ):
             specialists.append("agro-contrato-romaneio")
             invariants.append("contractual_weighbill_calculated")
-        if payload.get("fob_usd_tonelada") or payload.get("preco_saca_brl") or "fob" in q or "paridade" in q:
+        if (
+            payload.get("fob_usd_tonelada") is not None
+            or payload.get("preco_saca_brl") is not None
+            or _has_keyword(q, "fob")
+            or _has_keyword(q, "paridade")
+        ):
             specialists.append("agro-paridade-fob")
-        if payload.get("distancia_km") or payload.get("use_live_weather") or "vrp" in q or "rota" in q:
+        if (
+            payload.get("distancia_km") is not None
+            or payload.get("use_live_weather")
+            or _has_keyword(q, "vrp")
+            or _has_keyword(q, "rota")
+        ):
             specialists.append("agro-despacho-vrp")
-        if payload.get("car_code") or payload.get("geojson_geometry") or "eudr_2026" in trend_ids:
+        if (
+            payload.get("car_code")
+            or payload.get("geojson_geometry")
+            or "eudr_2026" in trend_ids
+        ):
             specialists.append("agro-auditoria-eudr")
             invariants.append("eudr_compliance_checked")
-        if payload.get("volume_toneladas") or "perda" in q or "iot" in q:
+        if (
+            payload.get("volume_toneladas") is not None
+            or _has_keyword(q, "perda")
+            or _has_keyword(q, "perdas")
+            or _has_keyword(q, "iot")
+        ):
             specialists.append("agro-controle-perdas")
-        if payload.get("cultura") and payload.get("origem") and ("lote" in q or "ledger" in q or "rastre" in q):
+        if (
+            payload.get("cultura")
+            and payload.get("origem")
+            and (_has_keyword(q, "lote") or _has_keyword(q, "ledger") or _has_keyword(q, "rastreabilidade"))
+        ):
             specialists.append("agro-rastreabilidade-lote")
 
         if not specialists:
@@ -121,6 +166,40 @@ class ValidatorCriticAgent:
         for round_idx in range(1, max_rounds + 1):
             findings: list[str] = []
             remediation_skills: list[str] = []
+
+            # Invariante ativa: no_unverified_live_data
+            if "no_unverified_live_data" in invariants:
+                for skill_name, out in outputs.items():
+                    if not isinstance(out, dict):
+                        continue
+                    ptax = out.get("ptax")
+                    if out.get("live_market_data") is True and (
+                        not isinstance(ptax, dict) or ptax.get("status") != "ok"
+                    ):
+                        if "unverified_live_data" not in alert_tags:
+                            alert_tags.append("unverified_live_data")
+                        findings.append(
+                            f"Especialista '{skill_name}' marcou live_market_data=True sem ptax.status=='ok'."
+                        )
+                    clima = out.get("clima_corredor")
+                    if out.get("live_weather_data") is True and (
+                        not isinstance(clima, dict) or clima.get("status") != "ok"
+                    ):
+                        if "unverified_live_data" not in alert_tags:
+                            alert_tags.append("unverified_live_data")
+                        findings.append(
+                            f"Especialista '{skill_name}' marcou live_weather_data=True sem clima_corredor.status=='ok'."
+                        )
+
+            # Invariante ativa: human_review_tracked (captura erros de especialistas)
+            if "human_review_tracked" in invariants:
+                for skill_name, out in outputs.items():
+                    if isinstance(out, dict) and out.get("status") == "error":
+                        if "specialist_error" not in alert_tags:
+                            alert_tags.append("specialist_error")
+                        findings.append(
+                            f"Especialista '{skill_name}' falhou: {out.get('error', 'erro desconhecido')}"
+                        )
 
             # Invariante 1: umidade alta extraída da NF-e ou payload sem cálculo contratual
             nfe_out = outputs.get("agro-ingest-romaneio", {})
@@ -169,7 +248,8 @@ class ValidatorCriticAgent:
                 if skill not in outputs and skill in self.agent_orchestrator.skills:
                     spec_args = dict(payload)
                     if skill == "agro-contrato-romaneio":
-                        spec_args.setdefault("peso_bruto_kg", nfe_out.get("peso_bruto_kg") or 38000.0)
+                        peso_fallback = nfe_out.get("peso_bruto_kg") if isinstance(nfe_out, dict) else None
+                        spec_args.setdefault("peso_bruto_kg", peso_fallback if peso_fallback is not None else 38000.0)
                         if umid is not None:
                             spec_args.setdefault("umidade_percentual", umid)
                         imp = nfe_meta.get("impureza_percentual")
@@ -177,11 +257,17 @@ class ValidatorCriticAgent:
                             spec_args.setdefault("impureza_percentual", imp)
                     if skill == "agro-controle-perdas":
                         spec_args.setdefault("volume_toneladas", 1000.0)
-                        spec_args.setdefault("taxa_perda_pct", 16.5 if (umid and float(umid) > 14.0) else 12.5)
-                    res = self.agent_orchestrator.dispatch(
-                        skill_name=skill, arguments=spec_args, commit_action=False
-                    )
-                    outputs[skill] = res["result"]
+                        spec_args.setdefault("taxa_perda_pct", 16.5 if (umid is not None and float(umid) > 14.0) else 12.5)
+                    try:
+                        res = self.agent_orchestrator.dispatch(
+                            skill_name=skill, arguments=spec_args, commit_action=False
+                        )
+                        outputs[skill] = res["result"]
+                    except Exception as exc:
+                        outputs[skill] = {"status": "error", "error": str(exc)}
+                        if "specialist_error" not in alert_tags:
+                            alert_tags.append("specialist_error")
+                        findings.append(f"Especialista de remediação '{skill}' falhou: {exc}")
                     invoked_now.append(skill)
 
             rounds.append({
@@ -236,14 +322,17 @@ class HierarchicalAgentSystem:
         # 2) Arquitetura (seleção de especialistas + invariantes)
         design = self.architect.design(research, args)
 
-        # 3) Execução dos Especialistas
+        # 3) Execução dos Especialistas (com isolamento de exceções)
         specialist_outputs: dict[str, dict[str, Any]] = {}
         for skill in design["specialists_plan"]:
             if skill in self.agent_orchestrator.skills:
-                res = self.agent_orchestrator.dispatch(
-                    skill_name=skill, arguments=args, commit_action=False
-                )
-                specialist_outputs[skill] = res["result"]
+                try:
+                    res = self.agent_orchestrator.dispatch(
+                        skill_name=skill, arguments=args, commit_action=False
+                    )
+                    specialist_outputs[skill] = res["result"]
+                except Exception as exc:
+                    specialist_outputs[skill] = {"status": "error", "error": str(exc)}
 
         # 4) Validador / Crítico com loop de re-chamada de especialista
         validation = self.critic.verify_and_iterate(
@@ -252,14 +341,28 @@ class HierarchicalAgentSystem:
 
         # 5) Gate Humano se commit_action=True
         approval_record: dict[str, Any] | None = None
-        final_status = "COMPLETED_VERIFIED" if validation["validation_passed"] else "COMPLETED_WITH_FINDINGS"
+        final_status = (
+            "COMPLETED_VERIFIED" if validation["validation_passed"] else "COMPLETED_WITH_FINDINGS"
+        )
         if commit_action:
             req = self.agent_orchestrator.gate.request_approval(
                 agent="hierarchical_orchestrator",
                 skill="agro-aprendizado-continuo",
                 mcp_server="agrolog-copilot",
                 tool="commit_hierarchical_plan",
-                arguments={"objective": objective, "specialists": list(specialist_outputs.keys())},
+                arguments={
+                    "objective": objective,
+                    "specialists": list(specialist_outputs.keys()),
+                    "lote_id": str(args.get("lote_id") or "HIERARCHY-PLAN"),
+                    "skill": "hierarchical_cycle",
+                    "outcome": "COMMITTED_PLAN",
+                    "actor": requested_by,
+                    "alert_tags": list(validation["alert_tags"]),
+                    "feedback_note": (
+                        f"Plano hierárquico aprovado: {objective[:180]} "
+                        f"(especialistas={', '.join(specialist_outputs.keys())})"
+                    ),
+                },
                 reason="Execução hierárquica com commit requer aprovação humana explícita.",
                 requested_by=requested_by,
             )
@@ -274,7 +377,10 @@ class HierarchicalAgentSystem:
             outcome=final_status,
             actor=requested_by,
             alert_tags=validation["alert_tags"],
-            feedback_note=f"Especialistas: {', '.join(specialist_outputs.keys())}; rodadas={validation['total_rounds']}",
+            feedback_note=(
+                f"Especialistas: {', '.join(specialist_outputs.keys())}; "
+                f"rodadas={validation['total_rounds']}"
+            ),
             latency_ms=latency_ms,
         )
 

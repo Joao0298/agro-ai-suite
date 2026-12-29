@@ -106,6 +106,10 @@ class DownloadsSandbox:
             raise PermissionError("Symbolic links are not allowed")
         return path
 
+    def validate_file(self, path: Path) -> None:
+        """Public validation check ensuring path is a regular supported file within size limits."""
+        self._check_file(path)
+
     def _check_file(self, path: Path) -> None:
         if not path.is_file() or path.is_symlink():
             raise ValueError("Only regular files are supported")

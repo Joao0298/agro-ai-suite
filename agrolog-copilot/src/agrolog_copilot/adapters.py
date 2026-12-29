@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import csv
-import json
+import math
+import re
 from typing import Any, Protocol
 
 from agrolog_mcp.core import TaxAuditRequest, TaxWorkbenchAdapter
@@ -154,10 +155,39 @@ def get_adapters_status(sandbox: DownloadsSandbox) -> dict[str, Any]:
     }
 
 
+def _parse_locale_float(raw: Any) -> float:
+    """Converte string numérica BR/US/ISO em float finito, rejeitando bool/NaN/Inf."""
+    if isinstance(raw, bool):
+        raise ValueError(f"Valor booleano inválido para campo numérico: {raw!r}")
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+    else:
+        s = str(raw).strip().replace("\u00a0", "").replace(" ", "")
+        if not s:
+            raise ValueError("Valor numérico vazio")
+        if "," in s and "." in s:
+            # Padrão BR: 38.000,5 vs padrão US: 38,000.5
+            if s.rfind(",") > s.rfind("."):
+                s = s.replace(".", "").replace(",", ".")
+            else:
+                s = s.replace(",", "")
+        elif "," in s:
+            if s.count(",") == 1 and not re.fullmatch(r"[+-]?\d{1,3},\d{3}", s):
+                s = s.replace(",", ".")
+            else:
+                s = s.replace(",", "")
+        elif s.count(".") > 1:
+            s = s.replace(".", "")
+        val = float(s)
+    if not math.isfinite(val):
+        raise ValueError(f"Valor numérico não finito: {raw!r}")
+    return val
+
+
 def read_weighbill_from_sandbox(sandbox: DownloadsSandbox, relative_path: str) -> dict[str, Any]:
     """Lê primeira linha de dados de um arquivo CSV ou XLSX de balança dentro da sandbox."""
     resolved = sandbox.resolve(relative_path, must_exist=True)
-    sandbox._check_file(resolved)
+    sandbox.validate_file(resolved)
     suffix = resolved.suffix.lower()
     row_dict: dict[str, Any] = {}
     if suffix == ".csv":
@@ -173,7 +203,7 @@ def read_weighbill_from_sandbox(sandbox: DownloadsSandbox, relative_path: str) -
             rows = list(ws.iter_rows(min_row=1, max_row=2, values_only=True))
             if len(rows) >= 2:
                 headers = [str(h or "").strip() for h in rows[0]]
-                row_dict = dict(zip(headers, rows[1]))
+                row_dict = dict(zip(headers, rows[1], strict=False))
         finally:
             wb.close()
     else:
@@ -183,7 +213,7 @@ def read_weighbill_from_sandbox(sandbox: DownloadsSandbox, relative_path: str) -
         for k in keys:
             for rk, rv in row_dict.items():
                 if rk and rk.strip().lower() == k.lower() and rv not in (None, ""):
-                    return float(str(rv).replace(",", "."))
+                    return _parse_locale_float(rv)
         return None
 
     return {

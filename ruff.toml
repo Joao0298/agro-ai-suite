@@ -1,0 +1,5 @@
+target-version = "py312"
+
+[lint]
+# Focus on real bugs, undefined names, unused imports/vars, and syntax errors.
+select = ["E9", "F", "B"]

@@ -1,0 +1,30 @@
+services:
+  gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      AGROLOG_GEMINI_MODEL: ${AGROLOG_GEMINI_MODEL:-gemini-helium}
+      AGROLOG_ENFORCE_AUTH: ${AGROLOG_ENFORCE_AUTH:-false}
+      AGROLOG_API_KEYS: ${AGROLOG_API_KEYS:-}
+      AGROLOG_CORS_ORIGINS: ${AGROLOG_CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+    volumes:
+      - agrolog_data:/app/data
+    restart: unless-stopped
+
+  dashboard:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.dashboard
+    ports:
+      - "3000:80"
+    depends_on:
+      gateway:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  agrolog_data:

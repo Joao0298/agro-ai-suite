@@ -1,5 +1,5 @@
 /**
- * Typed client for the unified AgroLog OS FastAPI Gateway (v2.0.0).
+ * Typed client for the unified AgroLog OS FastAPI Gateway (v2.1.0).
  */
 
 const RAW_BASE_URL = (import.meta.env.VITE_GATEWAY_URL as string | undefined) || '';
@@ -14,6 +14,10 @@ let defaultAuth: GatewayAuthConfig = {};
 
 export function configureGatewayAuth(auth: GatewayAuthConfig): void {
   defaultAuth = { ...auth };
+}
+
+export function getConfiguredGatewayAuth(): GatewayAuthConfig {
+  return { ...defaultAuth };
 }
 
 function buildHeaders(auth?: GatewayAuthConfig, extra?: HeadersInit): Headers {
@@ -55,7 +59,14 @@ async function requestJson<T>(
 export interface GatewayHealth {
   status: string;
   version: string;
+  ai_configured: boolean;
+}
+
+export interface GatewayStatus {
+  status: string;
+  version: string;
   auth_enforced: boolean;
+  ai_configured: boolean;
   skills_loaded: number;
   sandbox_files: number;
   ledger_blocks: number;
@@ -99,6 +110,7 @@ export interface LearningInsights {
 }
 
 export const getGatewayHealth = (auth?: GatewayAuthConfig) => requestJson<GatewayHealth>('/health', {}, auth);
+export const getGatewayStatus = (auth?: GatewayAuthConfig) => requestJson<GatewayStatus>('/api/v1/status', {}, auth);
 export const getSkills = (auth?: GatewayAuthConfig) => requestJson<{ skills: SkillSummary[] }>('/skills', {}, auth);
 export const getSandboxFiles = (auth?: GatewayAuthConfig) =>
   requestJson<{ files: SandboxFile[]; count: number }>('/api/v1/sandbox/files', {}, auth);
@@ -129,6 +141,24 @@ export const runExportDossier = (payload: Record<string, unknown>, auth?: Gatewa
     { method: 'POST', body: JSON.stringify(payload) },
     auth
   );
+export const exportDossierHtml = async (loteId: string, auth?: GatewayAuthConfig): Promise<string> => {
+  const res = await fetch(
+    `${BASE_URL}/api/v1/dossier/${encodeURIComponent(loteId)}/export?format=html`,
+    { headers: buildHeaders(auth, { Accept: 'text/html' }) }
+  );
+  const text = await res.text();
+  if (!res.ok) {
+    let detail = text || `HTTP ${res.status}`;
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed?.detail) detail = parsed.detail;
+    } catch {
+      // plain text error response
+    }
+    throw new Error(detail);
+  }
+  return text;
+};
 export const getDossiers = (auth?: GatewayAuthConfig) =>
   requestJson<{ dossiers: Record<string, unknown>[]; count: number }>('/api/v1/dossiers', {}, auth);
 export const getAdaptersStatus = (auth?: GatewayAuthConfig) =>
@@ -172,5 +202,24 @@ export const submitLearningFeedback = (payload: Record<string, unknown>, auth?: 
   requestJson<Record<string, unknown>>(
     '/api/v1/learning/feedback',
     { method: 'POST', body: JSON.stringify(payload) },
+    auth
+  );
+
+export const extractOrderAI = <T = Record<string, unknown>>(documentText: string, auth?: GatewayAuthConfig) =>
+  requestJson<T>(
+    '/api/v1/ai/extract-order',
+    { method: 'POST', body: JSON.stringify({ document_text: documentText }) },
+    auth
+  );
+export const predictRouteAI = <T = Record<string, unknown>>(orders: Record<string, unknown>[], auth?: GatewayAuthConfig) =>
+  requestJson<T>(
+    '/api/v1/ai/predict-route',
+    { method: 'POST', body: JSON.stringify({ orders }) },
+    auth
+  );
+export const getCropPredictionAI = <T = Record<string, unknown>>(region: string, cropType: string, auth?: GatewayAuthConfig) =>
+  requestJson<T>(
+    '/api/v1/ai/crop-prediction',
+    { method: 'POST', body: JSON.stringify({ region, crop_type: cropType }) },
     auth
   );

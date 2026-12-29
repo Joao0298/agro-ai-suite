@@ -152,6 +152,13 @@ class DossierRequest(BaseModel):
     registrar_no_ledger: bool = True
 
 
+def _first_not_none(*values: Any, default: Any = None) -> Any:
+    for val in values:
+        if val is not None:
+            return val
+    return default
+
+
 class AgroLogCopilotOrchestrator:
     """Orchestrates deterministic MCP tools over existing NF-e/CT-e XMLs."""
 
@@ -174,7 +181,7 @@ class AgroLogCopilotOrchestrator:
 
     def _read_sandbox_xml(self, relative_path: str) -> str:
         path = self.sandbox.resolve(relative_path, must_exist=True)
-        self.sandbox._check_file(path)
+        self.sandbox.validate_file(path)
         if path.suffix.lower() != ".xml":
             raise ValueError(f"Expected .xml file, got {path.suffix.lower()}")
         return path.read_text(encoding="utf-8-sig", errors="replace")
@@ -239,10 +246,12 @@ class AgroLogCopilotOrchestrator:
         })
 
         # Cross-check weight & moisture from documents
-        peso_bruto_kg = (
-            (nfe_data.get("peso_bruto_kg") if nfe_data else None)
-            or (cte_data.get("peso_kg") if cte_data else None)
-            or 38_000.0
+        peso_bruto_kg = float(
+            _first_not_none(
+                nfe_data.get("peso_bruto_kg") if nfe_data else None,
+                cte_data.get("peso_kg") if cte_data else None,
+                default=38_000.0,
+            )
         )
         nfe_meta = (nfe_data or {}).get("metadados_romaneio", {})
         umidade_pct = (
@@ -343,6 +352,7 @@ class AgroLogCopilotOrchestrator:
         # Step 5: FX (optional live PTAX) & FOB export parity
         ptax_info: dict[str, Any]
         cambio_usado: float | None = req.cambio_brl_usd
+        caller_fx_overridden = False
         if req.use_live_ptax and cambio_usado is None:
             ptax_info = consultar_ptax_bcb(allow_live=True, fetcher=self.ptax_fetcher)
             if ptax_info.get("status") == "ok" and ptax_info.get("cambio_brl_usd"):
@@ -354,6 +364,10 @@ class AgroLogCopilotOrchestrator:
             ptax_info = consultar_ptax_bcb(allow_live=True, fetcher=self.ptax_fetcher)
             if ptax_info.get("status") == "ok" and ptax_info.get("cambio_brl_usd"):
                 cambio_usado = float(ptax_info["cambio_brl_usd"])
+                caller_fx_overridden = True
+                alerts.append(
+                    f"PTAX BCB live ({cambio_usado:.4f}) substituiu o câmbio manual informado ({req.cambio_brl_usd:.4f})."
+                )
             else:
                 alerts.append("PTAX BCB indisponível; usando cambio_brl_usd fornecido pelo chamador (não live).")
         else:
@@ -369,6 +383,9 @@ class AgroLogCopilotOrchestrator:
                 "ptax_status": ptax_info["status"],
                 **paridade_exportacao(req.fob_usd_tonelada, cambio_usado, custos_origem_t),
             }
+            if caller_fx_overridden:
+                paridade["caller_fx_overridden"] = True
+                paridade["caller_fx_brl_usd"] = req.cambio_brl_usd
             if ptax_info.get("status") == "ok":
                 paridade["live_market_data"] = True
             paridade_status = "ok"
@@ -451,10 +468,10 @@ class AgroLogCopilotOrchestrator:
         })
 
         # Step 8: Non-blocking shadow tax audit
-        valor_lote_brl = (
-            (nfe_data.get("valor_total_brl") if nfe_data else None)
-            or (cte_data.get("valor_carga_brl") if cte_data else None)
-            or round(req.fob_usd_tonelada * (cambio_usado or 0.0) * peso_toneladas, 2)
+        valor_lote_brl = _first_not_none(
+            nfe_data.get("valor_total_brl") if nfe_data else None,
+            cte_data.get("valor_carga_brl") if cte_data else None,
+            default=round(req.fob_usd_tonelada * (cambio_usado or 0.0) * peso_toneladas, 2),
         )
         data_op = ((nfe_data or {}).get("data_emissao") or datetime.now(timezone.utc).isoformat())[:10]
         tax_audit = auditar_tributacao_lote(

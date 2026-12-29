@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import secrets
 import shutil
 from pathlib import Path
 from typing import Any, Callable
@@ -84,7 +85,19 @@ def create_app(
         html_file = STATIC_DIR / "index.html"
         if not html_file.exists():
             raise HTTPException(status_code=404, detail="UI static/index.html not found")
-        return HTMLResponse(html_file.read_text(encoding="utf-8"))
+        nonce = secrets.token_urlsafe(16)
+        rendered = html_file.read_text(encoding="utf-8").replace("__CSP_NONCE__", nonce)
+        headers = {
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "same-origin",
+            "X-Frame-Options": "SAMEORIGIN",
+            "Content-Security-Policy": (
+                f"default-src 'self'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; "
+                "connect-src 'self'; img-src 'self' data:; object-src 'none'; "
+                "base-uri 'none'; frame-ancestors 'self'; form-action 'self'"
+            ),
+        }
+        return HTMLResponse(rendered, headers=headers)
 
     @app.get("/health")
     def health() -> dict[str, Any]:

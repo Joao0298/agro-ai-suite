@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AgroLog Copilot — Orquestrador MCP (Cenário B)</title>
-  <meta name="description" content="Camada de copiloto determinístico sobre NF-e/CT-e XML, sandbox segura, conectores públicos opcionais e ledger auditável SHA-256." />
+  <title>AgroLog Copilot v2.1 — Orquestrador MCP (Cenário B)</title>
+  <meta name="description" content="Camada de copiloto determinístico sobre NF-e/CT-e XML, contratos de balança, EUDR pré-DDS, hierarquia multi-agente e ledger auditável SHA-256." />
   <style>
     :root {
       color-scheme: light dark;
@@ -74,7 +74,7 @@
       outline: 2px solid var(--primary);
       outline-offset: 2px;
     }
-    .container { max-width: 1180px; margin: 0 auto; padding: 1.25rem; display: grid; gap: 1rem; }
+    .container { max-width: 1200px; margin: 0 auto; padding: 1.25rem; display: grid; gap: 1rem; }
     .panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.1rem; }
     header.panel { display: grid; gap: 0.75rem; }
     .header-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem; }
@@ -93,6 +93,12 @@
     .badge-warn { background: var(--warn-bg); color: var(--warn-text); border-color: var(--warn-border); }
     .badge-err { background: var(--err-bg); color: var(--err-text); border-color: var(--err-border); }
 
+    .auth-bar {
+      display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: flex-end;
+      padding-top: 0.65rem; border-top: 1px solid var(--border);
+    }
+    .auth-bar .field { min-width: 180px; flex: 1; max-width: 280px; }
+
     .tablist { display: flex; overflow-x: auto; gap: 0.25rem; border-top: 1px solid var(--border); padding-top: 0.5rem; }
     .tab-btn {
       position: relative; flex: none; min-height: 40px; padding: 0.5rem 0.9rem;
@@ -110,19 +116,19 @@
     .field { display: flex; flex-direction: column; gap: 0.25rem; }
     label { font-size: 0.8rem; font-weight: 600; color: var(--text); }
     input, select, textarea {
-      font: inherit; font-size: 0.9rem; min-height: 40px;
-      padding: 0.45rem 0.65rem; border-radius: 7px;
+      font: inherit; font-size: 0.88rem; min-height: 38px;
+      padding: 0.42rem 0.62rem; border-radius: 7px;
       border: 1px solid var(--border); background: var(--bg); color: var(--text); width: 100%;
     }
-    textarea { font-family: var(--mono); font-size: 0.8rem; min-height: 110px; }
+    textarea { font-family: var(--mono); font-size: 0.78rem; min-height: 98px; }
     .checkbox-row { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; }
     .checkbox-row label { display: inline-flex; align-items: center; gap: 0.45rem; font-weight: 500; cursor: pointer; }
     .checkbox-row input[type="checkbox"] { width: 18px; min-height: 18px; accent-color: var(--primary); }
 
     .btn {
       display: inline-flex; align-items: center; justify-content: center; gap: 0.4rem;
-      min-height: 40px; padding: 0.5rem 0.95rem; border-radius: 7px;
-      font-weight: 600; font-size: 0.88rem; cursor: pointer;
+      min-height: 38px; padding: 0.45rem 0.9rem; border-radius: 7px;
+      font-weight: 600; font-size: 0.86rem; cursor: pointer;
       border: 1px solid var(--border); background: var(--surface-alt); color: var(--text);
     }
     .btn-primary { background: var(--primary); color: var(--primary-text); border-color: transparent; }
@@ -138,7 +144,7 @@
       margin: 0; padding: 0.8rem; border-radius: 8px;
       background: var(--surface-alt); border: 1px solid var(--border);
       font-family: var(--mono); font-size: 0.78rem; line-height: 1.45;
-      overflow-x: auto; white-space: pre-wrap; word-break: break-word;
+      overflow-x: auto; white-space: pre-wrap; word-break: break-word; max-height: 380px;
     }
     .alerts { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.4rem; }
     .alerts li {
@@ -159,19 +165,34 @@
     <header class="panel">
       <div class="header-top">
         <div>
-          <h1>AgroLog Copilot — Cenário B</h1>
-          <p>Orquestrador MCP determinístico sobre NF-e/CT-e XML na sandbox, conectores públicos fail-closed e ledger auditável SHA-256.</p>
+          <h1>AgroLog Copilot v2.1 — Cenário B</h1>
+          <p>Orquestrador MCP determinístico sobre NF-e/CT-e XML, contratos de balança, EUDR pré-DDS, hierarquia multi-agente e ledger SHA-256.</p>
         </div>
         <div class="badges">
           <span id="health-badge" class="badge">Conectando API...</span>
+          <span id="ai-badge" class="badge">IA Backend: —</span>
           <span id="sandbox-badge" class="badge">Sandbox: —</span>
           <span id="ledger-badge" class="badge">Ledger: —</span>
         </div>
       </div>
+
+      <form id="auth-form" class="auth-bar" autocomplete="off">
+        <div class="field">
+          <label for="auth-key">API Key RBAC (opcional)</label>
+          <input id="auth-key" type="password" placeholder="X-API-Key (em memória)" autocomplete="off" />
+        </div>
+        <div class="field">
+          <label for="auth-actor">Actor ID (auditoria)</label>
+          <input id="auth-actor" type="text" placeholder="operador.agrolog" autocomplete="username" />
+        </div>
+        <button type="submit" class="btn">Aplicar Credenciais</button>
+      </form>
+
       <nav aria-label="Navegação principal">
         <div role="tablist" aria-label="Seções do AgroLog Copilot" class="tablist" id="main-tabs">
           <button type="button" role="tab" id="tab-dossier" class="tab-btn" aria-selected="true" data-panel="panel-dossier">Dossiê de Exportação</button>
           <button type="button" role="tab" id="tab-agents" class="tab-btn" aria-selected="false" tabindex="-1" data-panel="panel-agents">Agentes &amp; Gate Humano</button>
+          <button type="button" role="tab" id="tab-eudr" class="tab-btn" aria-selected="false" tabindex="-1" data-panel="panel-eudr">EUDR &amp; Hierarquia</button>
           <button type="button" role="tab" id="tab-mcp" class="tab-btn" aria-selected="false" tabindex="-1" data-panel="panel-mcp">Console MCP Direto</button>
           <button type="button" role="tab" id="tab-ledger" class="tab-btn" aria-selected="false" tabindex="-1" data-panel="panel-ledger">Ledger SHA-256</button>
         </div>
@@ -184,12 +205,20 @@
         <div class="grid-2">
           <section class="panel" aria-labelledby="dossier-form-heading">
             <h2 id="dossier-form-heading">Executar Dossiê (Pipeline MCP Real)</h2>
-            <p style="margin-bottom:0.8rem">Lê os XMLs reais da sandbox, executa parser seguro, romaneio, frete, paridade FOB, janela, auditoria tributária shadow e grava hash no ledger.</p>
+            <p style="margin-bottom:0.8rem">Lê XMLs e planilhas de balança da sandbox, aplica perfil contratual, frete, paridade FOB, janela, auditoria tributária shadow e grava hash no ledger.</p>
             <form id="dossier-form" style="display:grid;gap:0.75rem">
               <div class="form-grid">
                 <div class="field">
                   <label for="d-lote">Lote ID</label>
                   <input id="d-lote" name="lote_id" type="text" required value="EXP-2026-PR01" />
+                </div>
+                <div class="field">
+                  <label for="d-perfil">Perfil Contratual</label>
+                  <select id="d-perfil" name="contrato_perfil">
+                    <option value="padrao_exportacao_soja">Padrão Exportação Soja</option>
+                    <option value="milho_cooperativa_pr">Milho Cooperativa PR</option>
+                    <option value="soja_premium_eudr">Soja Premium EUDR</option>
+                  </select>
                 </div>
                 <div class="field">
                   <label for="d-porto">Porto destino</label>
@@ -210,6 +239,12 @@
                 <div class="field">
                   <label for="d-cte">CT-e XML (sandbox)</label>
                   <select id="d-cte" name="cte_relative_path">
+                    <option value="">(nenhum)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="d-weighbill">Planilha Balança (CSV/XLSX)</label>
+                  <select id="d-weighbill" name="weighbill_relative_path">
                     <option value="">(nenhum)</option>
                   </select>
                 </div>
@@ -238,6 +273,8 @@
               </div>
               <div style="display:flex;flex-wrap:wrap;gap:0.5rem">
                 <button type="submit" id="btn-run-dossier" class="btn btn-primary">Gerar Dossiê Auditável</button>
+                <button type="button" id="btn-export-html" class="btn">Exportar HTML/PDF</button>
+                <button type="button" id="btn-export-json" class="btn">Exportar JSON</button>
                 <button type="button" id="btn-refresh-files" class="btn">Atualizar Sandbox</button>
               </div>
             </form>
@@ -280,12 +317,12 @@
         </div>
       </div>
 
-      <!-- PANEL 1B: AGENTES & GATE HUMANO -->
+      <!-- PANEL 2: AGENTES & GATE HUMANO -->
       <div id="panel-agents" role="tabpanel" aria-labelledby="tab-agents" hidden>
         <div class="grid-2">
           <section class="panel" style="display:grid;gap:0.75rem;align-content:start">
             <h2>Orquestrar Skill (Agentes &amp; Gate Humano)</h2>
-            <p>Dispara <span class="mono">POST /orchestrate</span> sobre as 5 skills em <span class="mono">agents/skills/</span>. Ações com <span class="mono">commit_action=true</span> ficam pendentes no gate humano fail-closed.</p>
+            <p>Dispara <span class="mono">POST /orchestrate</span> sobre as 8 skills em <span class="mono">agents/skills/</span>. Ações com <span class="mono">commit_action=true</span> ficam pendentes no gate humano fail-closed.</p>
             <div id="agents-unavailable-banner" class="badge badge-warn" hidden>
               Endpoints de agentes não encontrados nesta instância. Suba o Gateway unificado com: uvicorn gateway.main:app --host 127.0.0.1 --port 8000
             </div>
@@ -350,12 +387,81 @@
         </div>
       </div>
 
-      <!-- PANEL 2: CONSOLE MCP -->
+      <!-- PANEL 3: EUDR, HIERARQUIA & APRENDIZADO -->
+      <div id="panel-eudr" role="tabpanel" aria-labelledby="tab-eudr" hidden>
+        <div class="grid-2">
+          <section class="panel" style="display:grid;gap:0.75rem;align-content:start">
+            <h2>Validador EUDR (Pré-DDS)</h2>
+            <p>Valida formato CAR, coordenadas e exigência de polígono para áreas &gt;4 ha (<span class="mono">official_satellite_verified: false</span>).</p>
+            <form id="eudr-form" style="display:grid;gap:0.65rem">
+              <div class="form-grid">
+                <div class="field">
+                  <label for="e-car">Código CAR</label>
+                  <input id="e-car" type="text" required value="PR-4127700-0123456789ABCDEF0123456789ABCDEF" />
+                </div>
+                <div class="field">
+                  <label for="e-area">Área declarada (ha)</label>
+                  <input id="e-area" type="number" step="0.1" min="0.1" value="25" />
+                </div>
+              </div>
+              <div class="field">
+                <label for="e-geom">Geometria GeoJSON</label>
+                <textarea id="e-geom">{"type":"Polygon","coordinates":[[[-53.75,-24.72],[-53.74,-24.72],[-53.74,-24.71],[-53.75,-24.71],[-53.75,-24.72]]]}</textarea>
+              </div>
+              <button type="submit" class="btn btn-primary">Validar Geometria EUDR</button>
+            </form>
+            <pre id="eudr-output" class="code">Aguardando validação EUDR.</pre>
+          </section>
+
+          <section class="panel" style="display:grid;gap:0.75rem;align-content:start">
+            <h2>Hierarquia Multi-Agente &amp; Aprendizado Contínuo</h2>
+            <p>Executa Pesquisa → Arquiteto → Especialistas → Crítico/Validador → Aprendizado.</p>
+            <form id="hierarchy-form" style="display:grid;gap:0.65rem">
+              <div class="field">
+                <label for="h-objective">Objetivo</label>
+                <input id="h-objective" type="text" required value="Auditar NF-e de soja para exportação UE (EUDR), quebra contratual e risco pós-colheita" />
+              </div>
+              <div class="field">
+                <label for="h-payload">Payload (JSON)</label>
+                <textarea id="h-payload">{"lote_id":"EXP-2026-PR01","umidade_percentual":15.2,"impureza_percentual":1.4,"peso_bruto_kg":38000,"fob_usd_tonelada":435,"cambio_brl_usd":5.65}</textarea>
+              </div>
+              <div class="checkbox-row">
+                <label><input id="h-commit" type="checkbox" /> Exigir commit (HumanGate)</label>
+              </div>
+              <button type="submit" class="btn btn-primary">Executar Ciclo Hierárquico</button>
+            </form>
+            <pre id="hierarchy-output" class="code">Aguardando execução hierárquica.</pre>
+
+            <div style="border-top:1px solid var(--border);padding-top:0.75rem;display:grid;gap:0.6rem">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem">
+                <h3>Aprendizado Contínuo (Insights)</h3>
+                <button type="button" id="btn-refresh-learning" class="btn">Atualizar Insights</button>
+              </div>
+              <ul id="learning-recs" class="alerts" style="list-style:disc;padding-left:1.2rem"></ul>
+              <form id="feedback-form" style="display:grid;gap:0.5rem">
+                <div class="form-grid">
+                  <div class="field">
+                    <label for="fb-skill">Skill</label>
+                    <input id="fb-skill" type="text" value="operator_feedback" />
+                  </div>
+                  <div class="field">
+                    <label for="fb-note">Nota de feedback</label>
+                    <input id="fb-note" type="text" required placeholder="Ex.: validar polígono CAR antes do embarque" />
+                  </div>
+                </div>
+                <button type="submit" class="btn">Registrar Feedback</button>
+              </form>
+            </div>
+          </section>
+        </div>
+      </div>
+
+      <!-- PANEL 4: CONSOLE MCP -->
       <div id="panel-mcp" role="tabpanel" aria-labelledby="tab-mcp" hidden>
         <div class="grid-2">
           <section class="panel">
-            <h2>Invocar Tool MCP (Allowlist Local)</h2>
-            <p style="margin-bottom:0.8rem">Despachante seguro <span class="mono">POST /api/v1/mcp/invoke</span> sobre os pacotes Python reais.</p>
+            <h2>Invocar Tool MCP (Allowlist Read-Only)</h2>
+            <p style="margin-bottom:0.8rem">Despachante seguro <span class="mono">POST /api/v1/mcp/invoke</span>. Mutações reais exigem aprovação na aba Agentes &amp; Gate Humano.</p>
             <form id="mcp-form" style="display:grid;gap:0.75rem">
               <div class="form-grid">
                 <div class="field">
@@ -386,7 +492,7 @@
         </div>
       </div>
 
-      <!-- PANEL 3: LEDGER -->
+      <!-- PANEL 5: LEDGER -->
       <div id="panel-ledger" role="tabpanel" aria-labelledby="tab-ledger" hidden>
         <section class="panel" style="display:grid;gap:0.85rem">
           <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0.5rem">
@@ -422,7 +528,7 @@
     </main>
   </div>
 
-  <script>
+  <script nonce="__CSP_NONCE__">
     (() => {
       'use strict';
       const $ = (s, r = document) => r.querySelector(s);
@@ -435,6 +541,23 @@
         requestAnimationFrame(() => { el.textContent = msg; });
       };
       const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[m]));
+
+      const authState = { apiKey: '', actorId: '' };
+      const apiFetch = (url, opts = {}) => {
+        const headers = new Headers(opts.headers || {});
+        if (authState.apiKey) headers.set('X-API-Key', authState.apiKey);
+        if (authState.actorId) headers.set('X-Actor-Id', authState.actorId);
+        return fetch(url, { ...opts, headers });
+      };
+
+      $('#auth-form').addEventListener('submit', e => {
+        e.preventDefault();
+        authState.apiKey = $('#auth-key').value.trim();
+        authState.actorId = $('#auth-actor').value.trim();
+        if (authState.actorId) $('#a-operator').value = authState.actorId;
+        announce('Credenciais atualizadas em memória.');
+        loadHealthAndFiles();
+      });
 
       // Accessible Tabs
       const tabs = $$('[role="tab"]', $('#main-tabs'));
@@ -450,6 +573,7 @@
           if (focus) t.focus();
           if (t.id === 'tab-ledger') loadLedger();
           if (t.id === 'tab-agents') loadAgentsAndApprovals();
+          if (t.id === 'tab-eudr') loadLearningInsights();
         };
         tab.addEventListener('click', () => activate(tab));
         tab.addEventListener('keydown', e => {
@@ -462,12 +586,14 @@
         });
       });
 
-      // MCP Catalog presets
+      // MCP Catalog presets (read-only/safe; mutating tools require HumanGate tab)
       const MCP_TOOLS = {
         'agrolog-mcp': {
           paridade_exportacao: { fob_usd_tonelada: 435, cambio_brl_usd: 5.65, custos_origem_brl_tonelada: 315 },
           calcular_frete_porto: { peso_toneladas: 38, frete_brl: 9310, pedagio_brl: 460, estadia_brl: 0 },
+          calcular_romaneio_contratual: { peso_bruto_kg: 38000, umidade_percentual: 15.2, impureza_percentual: 1.4, avariados_percentual: 0.5, perfil: 'padrao_exportacao_soja' },
           registrar_romaneio_exportacao: { peso_bruto_kg: 38000, umidade_percentual: 15.2, impureza_percentual: 1.4 },
+          validar_conformidade_eudr: { car_code: 'PR-4127700-0123456789ABCDEF0123456789ABCDEF', geojson_geometry: { type: 'Point', coordinates: [-53.74, -24.71] }, area_ha_declarada: 3.5 },
           checar_janela_embarque: { cutoff_iso: '2027-01-15T18:00:00Z', booking_confirmado: true, documentos_pendentes: [] },
           auditar_tributacao_lote: { lote_id: 'EXP-2026-PR01', data_operacao_iso: '2026-12-28', regime: 'cbs_ibs_ativo_revisar_tabela', valor_brl: 82080 },
           consultar_ptax_bcb: { allow_live: false },
@@ -488,7 +614,6 @@
         'agrochain-mcp': {
           simular_telemetria_iot: { talhao: 'Talhão Norte - Toledo/PR' },
           estimar_perdas_pos_colheita: { volume_toneladas: 1000, taxa_perda_pct: 12.5, preco_tonelada_brl: 2200 },
-          registrar_lote_rastreavel: { cultura: 'Soja', origem: 'Toledo/PR', peso_toneladas: 40 },
           verificar_lote: { lote_id: 'LOT-2026-001' }
         }
       };
@@ -496,7 +621,7 @@
       function syncToolSelect() {
         const srv = $('#m-server').value;
         const tools = Object.keys(MCP_TOOLS[srv]);
-        $('#m-tool').innerHTML = tools.map(t => `<option value="${t}">${t}</option>`).join('');
+        $('#m-tool').innerHTML = tools.map(t => `<option value="${esc(t)}">${esc(t)}</option>`).join('');
         $('#m-args').value = JSON.stringify(MCP_TOOLS[srv][tools[0]], null, 2);
       }
       $('#m-server').addEventListener('change', syncToolSelect);
@@ -509,24 +634,47 @@
 
       async function loadHealthAndFiles() {
         try {
-          const [hRes, fRes] = await Promise.all([fetch('/health'), fetch('/api/v1/sandbox/files')]);
+          const hRes = await apiFetch('/health');
           const h = await hRes.json();
-          const f = await fRes.json();
           $('#health-badge').className = 'badge badge-ok';
           $('#health-badge').textContent = `API Online v${h.version}`;
-          $('#sandbox-badge').textContent = `Sandbox: ${h.sandbox_files} arquivo(s)`;
-          $('#ledger-badge').textContent = `Ledger: ${h.ledger_blocks} bloco(s)`;
+          if ('ai_configured' in h) {
+            $('#ai-badge').className = h.ai_configured ? 'badge badge-ok' : 'badge badge-warn';
+            $('#ai-badge').textContent = h.ai_configured ? 'IA Backend: Ativa' : 'IA Backend: sem chave';
+          }
 
-          const xmlFiles = (f.files || []).filter(x => x.format === 'xml');
-          const opts = ['<option value="">(nenhum)</option>']
+          let statusInfo = h;
+          const stRes = await apiFetch('/api/v1/status');
+          if (stRes.ok) {
+            statusInfo = await stRes.json();
+          } else if (stRes.status === 401 || stRes.status === 403) {
+            $('#sandbox-badge').textContent = 'Auth requerida';
+            $('#ledger-badge').textContent = 'Auth requerida';
+            return;
+          }
+          $('#sandbox-badge').textContent = `Sandbox: ${statusInfo.sandbox_files ?? '—'} arquivo(s)`;
+          $('#ledger-badge').textContent = `Ledger: ${statusInfo.ledger_blocks ?? '—'} bloco(s)`;
+
+          const fRes = await apiFetch('/api/v1/sandbox/files');
+          if (!fRes.ok) return;
+          const f = await fRes.json();
+          const allFiles = f.files || [];
+          const xmlFiles = allFiles.filter(x => x.format === 'xml');
+          const wbFiles = allFiles.filter(x => x.format === 'csv' || x.format === 'xlsx');
+          const xmlOpts = ['<option value="">(nenhum)</option>']
             .concat(xmlFiles.map(x => `<option value="${esc(x.relative_path)}">${esc(x.relative_path)}</option>`))
             .join('');
-          $('#d-nfe').innerHTML = opts;
-          $('#d-cte').innerHTML = opts;
+          const wbOpts = ['<option value="">(nenhum)</option>']
+            .concat(wbFiles.map(x => `<option value="${esc(x.relative_path)}">${esc(x.relative_path)}</option>`))
+            .join('');
+          $('#d-nfe').innerHTML = xmlOpts;
+          $('#d-cte').innerHTML = xmlOpts;
+          $('#d-weighbill').innerHTML = wbOpts;
           const nfeSample = xmlFiles.find(x => x.name.toLowerCase().includes('nfe'));
           const cteSample = xmlFiles.find(x => x.name.toLowerCase().includes('cte'));
           if (nfeSample) $('#d-nfe').value = nfeSample.relative_path;
           if (cteSample) $('#d-cte').value = cteSample.relative_path;
+          if (wbFiles[0]) $('#d-weighbill').value = wbFiles[0].relative_path;
         } catch (err) {
           $('#health-badge').className = 'badge badge-err';
           $('#health-badge').textContent = `Erro API: ${err.message}`;
@@ -543,9 +691,11 @@
           const fxVal = $('#d-fx').value.trim();
           const payload = {
             lote_id: $('#d-lote').value.trim(),
+            contrato_perfil: $('#d-perfil').value,
             porto_id: $('#d-porto').value,
             nfe_relative_path: $('#d-nfe').value || null,
             cte_relative_path: $('#d-cte').value || null,
+            weighbill_relative_path: $('#d-weighbill').value || null,
             fob_usd_tonelada: parseFloat($('#d-fob').value),
             cambio_brl_usd: fxVal ? parseFloat(fxVal) : null,
             pedagio_brl: parseFloat($('#d-pedagio').value || '0'),
@@ -555,7 +705,7 @@
             use_live_weather: $('#d-weather').checked,
             registrar_no_ledger: $('#d-ledger').checked
           };
-          const res = await fetch('/api/v1/dossier/run', {
+          const res = await apiFetch('/api/v1/dossier/run', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload)
@@ -579,7 +729,7 @@
 
           $('#dossier-steps-tbody').innerHTML = (data.steps || []).map(st => `
             <tr>
-              <td class="mono">${st.step}</td>
+              <td class="mono">${esc(st.step)}</td>
               <td class="mono">${esc(st.server)}</td>
               <td class="mono">${esc(st.tool)}</td>
               <td><span class="badge ${st.status === 'ok' ? 'badge-ok' : 'badge-warn'}">${esc(st.status)}</span></td>
@@ -598,11 +748,111 @@
         }
       });
 
+      async function exportDossier(format) {
+        const lote = $('#d-lote').value.trim();
+        if (!lote) return;
+        try {
+          const res = await apiFetch(`/api/v1/dossier/${encodeURIComponent(lote)}/export?format=${format}`);
+          const text = await res.text();
+          if (!res.ok) throw new Error(text || `HTTP ${res.status}`);
+          const mime = format === 'html' ? 'text/html;charset=utf-8' : 'application/json;charset=utf-8';
+          const blob = new Blob([text], { type: mime });
+          const url = URL.createObjectURL(blob);
+          window.open(url, '_blank', 'noopener,noreferrer');
+          setTimeout(() => URL.revokeObjectURL(url), 60000);
+        } catch (err) {
+          $('#dossier-json').textContent = JSON.stringify({ error: err.message }, null, 2);
+        }
+      }
+      $('#btn-export-html').addEventListener('click', () => exportDossier('html'));
+      $('#btn-export-json').addEventListener('click', () => exportDossier('json'));
+
+      // EUDR, Hierarchy & Learning
+      $('#eudr-form').addEventListener('submit', async e => {
+        e.preventDefault();
+        try {
+          const geom = JSON.parse($('#e-geom').value || '{}');
+          const res = await apiFetch('/api/v1/eudr/validate', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              car_code: $('#e-car').value.trim(),
+              geojson_geometry: geom,
+              area_ha_declarada: parseFloat($('#e-area').value || '0'),
+              lote_id: $('#d-lote').value.trim() || 'LOTE-EUDR'
+            })
+          });
+          const data = await res.json();
+          $('#eudr-output').textContent = JSON.stringify(data, null, 2);
+          announce(`Validação EUDR concluída: ${data.status || res.status}.`);
+        } catch (err) {
+          $('#eudr-output').textContent = JSON.stringify({ error: err.message }, null, 2);
+        }
+      });
+
+      $('#hierarchy-form').addEventListener('submit', async e => {
+        e.preventDefault();
+        try {
+          const payload = JSON.parse($('#h-payload').value || '{}');
+          const res = await apiFetch('/api/v1/hierarchy/run', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              objective: $('#h-objective').value.trim(),
+              payload,
+              commit_action: $('#h-commit').checked
+            })
+          });
+          const data = await res.json();
+          $('#hierarchy-output').textContent = JSON.stringify(data, null, 2);
+          announce(`Ciclo hierárquico: ${data.status || res.status}.`);
+          loadLearningInsights();
+        } catch (err) {
+          $('#hierarchy-output').textContent = JSON.stringify({ error: err.message }, null, 2);
+        }
+      });
+
+      async function loadLearningInsights() {
+        try {
+          const res = await apiFetch('/api/v1/learning/insights');
+          if (!res.ok) return;
+          const data = await res.json();
+          const recs = data.recommendations || [];
+          $('#learning-recs').innerHTML = recs.length
+            ? recs.map(r => `<li style="background:var(--surface-alt);color:var(--text);border-color:var(--border)">${esc(r)}</li>`).join('')
+            : '<li style="background:var(--surface-alt);color:var(--text);border-color:var(--border)">Sem recomendações registradas ainda.</li>';
+        } catch {
+          // ignored
+        }
+      }
+      $('#btn-refresh-learning').addEventListener('click', loadLearningInsights);
+
+      $('#feedback-form').addEventListener('submit', async e => {
+        e.preventDefault();
+        try {
+          const res = await apiFetch('/api/v1/learning/feedback', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              skill: $('#fb-skill').value.trim() || 'operator_feedback',
+              outcome: 'FEEDBACK',
+              feedback_note: $('#fb-note').value.trim()
+            })
+          });
+          const data = await res.json();
+          $('#hierarchy-output').textContent = JSON.stringify(data, null, 2);
+          $('#fb-note').value = '';
+          loadLearningInsights();
+        } catch (err) {
+          $('#hierarchy-output').textContent = JSON.stringify({ error: err.message }, null, 2);
+        }
+      });
+
       $('#mcp-form').addEventListener('submit', async e => {
         e.preventDefault();
         try {
           const args = JSON.parse($('#m-args').value || '{}');
-          const res = await fetch('/api/v1/mcp/invoke', {
+          const res = await apiFetch('/api/v1/mcp/invoke', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ server: $('#m-server').value, tool: $('#m-tool').value, arguments: args })
@@ -616,7 +866,7 @@
       });
 
       async function loadLedger() {
-        const res = await fetch('/api/v1/ledger');
+        const res = await apiFetch('/api/v1/ledger');
         const data = await res.json();
         const blocks = (data.blocks || []).slice().reverse();
         if (!blocks.length) {
@@ -625,7 +875,7 @@
         }
         $('#ledger-tbody').innerHTML = blocks.map(b => `
           <tr>
-            <td class="mono">#${b.index}</td>
+            <td class="mono">#${esc(b.index)}</td>
             <td class="mono">${esc(b.lote_id)}</td>
             <td>${esc(b.event_type)}</td>
             <td class="mono">${esc(JSON.stringify(b.payload_summary))}</td>
@@ -636,7 +886,7 @@
 
       $('#btn-reload-ledger').addEventListener('click', loadLedger);
       $('#btn-verify-ledger').addEventListener('click', async () => {
-        const res = await fetch('/api/v1/ledger/verify');
+        const res = await apiFetch('/api/v1/ledger/verify');
         const v = await res.json();
         const el = $('#verify-status');
         el.className = v.valid ? 'badge badge-ok' : 'badge badge-err';
@@ -650,7 +900,7 @@
       async function loadAgentsAndApprovals() {
         const banner = $('#agents-unavailable-banner');
         try {
-          const [sRes, aRes] = await Promise.all([fetch('/skills'), fetch('/approvals')]);
+          const [sRes, aRes] = await Promise.all([apiFetch('/skills'), apiFetch('/approvals')]);
           if (sRes.status === 404 || aRes.status === 404) {
             banner.hidden = false;
             return;
@@ -696,7 +946,7 @@
               const id = btn.dataset.id;
               const action = btn.dataset.decide;
               const operator = $('#a-operator').value.trim() || 'operador.agrolog';
-              const res = await fetch(`/approvals/${encodeURIComponent(id)}/${action}`, {
+              const res = await apiFetch(`/approvals/${encodeURIComponent(id)}/${action}`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ decided_by: operator, note: `Decidido via UI (${action})` })
@@ -718,7 +968,7 @@
         e.preventDefault();
         try {
           const args = JSON.parse($('#a-args').value || '{}');
-          const res = await fetch('/orchestrate', {
+          const res = await apiFetch('/orchestrate', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({

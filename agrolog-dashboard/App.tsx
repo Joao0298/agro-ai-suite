@@ -1,14 +1,21 @@
-import React, { useState } from 'react';
+import React, { Suspense, lazy, useState } from 'react';
 import { ActiveView } from './types';
 import Sidebar from './components/Sidebar';
-import Dashboard from './components/Dashboard';
-import AiFeedbackKanban from './components/AiFeedbackKanban';
-import FleetTimeline from './components/FleetTimeline';
-import OrderSyncList from './components/OrderSyncList';
-import WeatherCalendar from './components/WeatherCalendar';
 import { ThemeProvider } from './contexts/ThemeContext';
-import AIAgentHub from './components/AIAgentHub';
-import CopilotGatewayHub from './components/CopilotGatewayHub';
+
+const Dashboard = lazy(() => import('./components/Dashboard'));
+const AiFeedbackKanban = lazy(() => import('./components/AiFeedbackKanban'));
+const FleetTimeline = lazy(() => import('./components/FleetTimeline'));
+const OrderSyncList = lazy(() => import('./components/OrderSyncList'));
+const WeatherCalendar = lazy(() => import('./components/WeatherCalendar'));
+const AIAgentHub = lazy(() => import('./components/AIAgentHub'));
+const CopilotGatewayHub = lazy(() => import('./components/CopilotGatewayHub'));
+
+const ViewFallback: React.FC = () => (
+  <div className="p-6 text-sm text-muted-foreground" role="status" aria-live="polite">
+    Carregando módulo...
+  </div>
+);
 
 const AppContent: React.FC = () => {
   const [activeView, setActiveView] = useState<ActiveView>('AI Agent Hub');
@@ -40,7 +47,7 @@ const AppContent: React.FC = () => {
       <Sidebar activeView={activeView} setActiveView={setActiveView} />
       <div className="flex-1 flex flex-col overflow-hidden">
         <main className="flex-1 overflow-x-hidden overflow-y-auto">
-          {renderContent()}
+          <Suspense fallback={<ViewFallback />}>{renderContent()}</Suspense>
         </main>
       </div>
     </div>
@@ -53,6 +60,6 @@ const App: React.FC = () => {
       <AppContent />
     </ThemeProvider>
   );
-}
+};
 
 export default App;

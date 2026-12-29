@@ -221,7 +221,7 @@ class AgroLogOrchestrator:
             if self.sandbox is None:
                 raise PermissionError("Sandbox (DOWNLOADS_DIR) não configurada para leitura de file_path")
             resolved = self.sandbox.resolve(str(file_path), must_exist=True)
-            self.sandbox._check_file(resolved)
+            self.sandbox.validate_file(resolved)
             if resolved.suffix.lower() == ".xml" and extrair_documento_fiscal_xml is not None:
                 raw_xml = resolved.read_text(encoding="utf-8-sig", errors="replace")
                 parsed = extrair_documento_fiscal_xml(raw_xml)
@@ -370,12 +370,21 @@ class AgroLogOrchestrator:
         )
 
     def _run_aprendizado_continuo(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        recorded_event: Optional[Dict[str, Any]] = None
         if args.get("feedback_note"):
-            self.learning_engine.record(
+            recorded_event = self.learning_engine.record(
                 skill=str(args.get("skill", "operator_feedback")),
                 outcome=str(args.get("outcome", "FEEDBACK")),
                 actor=str(args.get("actor", "operator")),
                 alert_tags=args.get("alert_tags") or [],
                 feedback_note=str(args["feedback_note"]),
             )
-        return self.learning_engine.get_insights()
+        insights = self.learning_engine.get_insights()
+        if recorded_event is not None:
+            return {
+                "committed": args.get("outcome") == "COMMITTED_PLAN",
+                "lote_id": args.get("lote_id"),
+                "recorded_event": recorded_event,
+                "insights": insights,
+            }
+        return insights

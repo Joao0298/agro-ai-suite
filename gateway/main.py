@@ -1,10 +1,11 @@
-"""FastAPI Gateway unificado: agentes/skills + gate humano SQLite + RBAC + EUDR + hierarquia + aprendizado contínuo."""
+"""FastAPI Gateway unificado v2.1: agentes/skills + gate humano SQLite + RBAC + AI backend + EUDR + hierarquia + aprendizado contínuo."""
 
 from __future__ import annotations
 
 from dataclasses import asdict
 import os
 from pathlib import Path
+import secrets
 import shutil
 import sys
 from typing import Any, Callable, Dict, Optional
@@ -39,10 +40,25 @@ from agrolog_copilot.orchestrator import (
 from agrolog_copilot.store import SQLiteCopilotStore
 from agrolog_mcp.eudr import validar_conformidade_eudr
 from arquivos_baixados_mcp.sandbox import DownloadsSandbox
+from gateway.ai_service import AIServiceUnavailableError, AgroLogAIService
 
 _COPILOT_ROOT = _REPO_ROOT / "agrolog-copilot"
 _STATIC_DIR = _COPILOT_ROOT / "src" / "agrolog_copilot" / "static"
 _SAMPLES_DIR = _COPILOT_ROOT / "samples"
+_DEFAULT_CORS_ORIGINS = [
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+]
+
+
+def _resolve_cors_origins() -> list[str]:
+    raw = os.getenv("AGROLOG_CORS_ORIGINS", "").strip()
+    if not raw:
+        return list(_DEFAULT_CORS_ORIGINS)
+    origins = [item.strip() for item in raw.split(",") if item.strip()]
+    return origins or list(_DEFAULT_CORS_ORIGINS)
 
 
 class OrchestrateBody(BaseModel):
@@ -86,6 +102,19 @@ class LearningFeedbackBody(BaseModel):
     feedback_note: str = Field(min_length=1)
 
 
+class ExtractOrderBody(BaseModel):
+    document_text: str = Field(min_length=1, max_length=100_000)
+
+
+class PredictRouteBody(BaseModel):
+    orders: list[dict[str, Any]] = Field(min_length=1, max_length=200)
+
+
+class CropPredictionBody(BaseModel):
+    region: str = Field(min_length=1, max_length=200)
+    crop_type: str = Field(min_length=1, max_length=120)
+
+
 def _seed_default_sandbox(target_dir: Path) -> None:
     target_dir.mkdir(parents=True, exist_ok=True)
     if _SAMPLES_DIR.exists() and not any(target_dir.iterdir()):
@@ -101,6 +130,7 @@ def create_gateway_app(
     db_path: Path | None = None,
     enforce_auth: bool | None = None,
     api_keys: dict[str, tuple[str, str]] | None = None,
+    ai_service: AgroLogAIService | None = None,
     ptax_fetcher: Callable[[str, float], dict[str, Any]] | None = None,
     weather_fetcher: Callable[[str, float], dict[str, Any]] | None = None,
 ) -> FastAPI:
@@ -135,6 +165,7 @@ def create_gateway_app(
     ledger = AuditLedger(resolved_ledger)
     store = SQLiteCopilotStore(resolved_db)
     rbac = RBACManager(api_keys=api_keys, enforce=enforce_auth)
+    resolved_ai_service = ai_service or AgroLogAIService()
     learning_engine = ContinuousLearningEngine(store=store)
     agent_orchestrator = AgroLogOrchestrator(
         sandbox=sandbox,
@@ -153,15 +184,10 @@ def create_gateway_app(
     )
     hierarchy = HierarchicalAgentSystem(agent_orchestrator, learning_engine)
 
-    api = FastAPI(title="AgroLog OS Gateway", version="2.0.0")
+    api = FastAPI(title="AgroLog OS Gateway", version="2.1.0")
     api.add_middleware(
         CORSMiddleware,
-        allow_origins=[
-            "http://localhost:3000",
-            "http://127.0.0.1:3000",
-            "http://localhost:5173",
-            "http://127.0.0.1:5173",
-        ],
+        allow_origins=_resolve_cors_origins(),
         allow_methods=["*"],
         allow_headers=["*"],
     )
@@ -169,36 +195,101 @@ def create_gateway_app(
     api.state.ledger = ledger
     api.state.store = store
     api.state.rbac = rbac
+    api.state.ai_service = resolved_ai_service
     api.state.learning_engine = learning_engine
     api.state.agent_orchestrator = agent_orchestrator
     api.state.copilot_orchestrator = copilot_orchestrator
     api.state.hierarchy = hierarchy
 
-    _html_headers = {
+    _base_html_headers = {
         "X-Content-Type-Options": "nosniff",
         "Referrer-Policy": "same-origin",
         "X-Frame-Options": "SAMEORIGIN",
     }
+    _export_csp = (
+        "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; "
+        "object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'none'"
+    )
 
     @api.get("/", response_class=HTMLResponse)
     def index() -> HTMLResponse:
         html_file = _STATIC_DIR / "index.html"
         if not html_file.exists():
             raise HTTPException(status_code=404, detail="UI static/index.html not found")
-        return HTMLResponse(html_file.read_text(encoding="utf-8"), headers=_html_headers)
+        nonce = secrets.token_urlsafe(16)
+        rendered = html_file.read_text(encoding="utf-8").replace("__CSP_NONCE__", nonce)
+        headers = {
+            **_base_html_headers,
+            "Content-Security-Policy": (
+                f"default-src 'self'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; "
+                "connect-src 'self'; img-src 'self' data:; object-src 'none'; "
+                "base-uri 'none'; frame-ancestors 'self'; form-action 'self'"
+            ),
+        }
+        return HTMLResponse(rendered, headers=headers)
 
     @api.get("/health")
     def health() -> Dict[str, Any]:
+        """Liveness leve e sem vazamento de contagens internas."""
         return {
             "status": "ok",
-            "version": "2.0.0",
+            "version": "2.1.0",
+            "ai_configured": resolved_ai_service.is_configured(),
+        }
+
+    @api.get("/api/v1/status")
+    def status(request: Request) -> Dict[str, Any]:
+        """Telemetria operacional protegida por RBAC."""
+        rbac.authorize(request, ("viewer", "operator", "approver", "admin"))
+        return {
+            "status": "ok",
+            "version": "2.1.0",
             "auth_enforced": rbac.enforce,
+            "ai_configured": resolved_ai_service.is_configured(),
             "skills_loaded": len(agent_orchestrator.skills),
             "sandbox_files": len(sandbox.list_files()),
             "ledger_blocks": len(ledger.list_blocks(limit=10_000)),
             "dossiers_stored": len(store.list_dossiers(limit=500)),
             "learning_events": len(learning_engine.list_events(limit=1000)),
         }
+
+    # --- Backend Seguro de IA (Gemini Interactions API) ---
+
+    @api.post("/api/v1/ai/extract-order")
+    def ai_extract_order(body: ExtractOrderBody, request: Request) -> Dict[str, Any]:
+        rbac.authorize(request, ("operator", "approver", "admin"))
+        try:
+            return resolved_ai_service.extract_order(body.document_text)
+        except AIServiceUnavailableError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Falha ao chamar backend Gemini: {exc}") from exc
+
+    @api.post("/api/v1/ai/predict-route")
+    def ai_predict_route(body: PredictRouteBody, request: Request) -> Dict[str, Any]:
+        rbac.authorize(request, ("operator", "approver", "admin"))
+        try:
+            return resolved_ai_service.predict_route(body.orders)
+        except AIServiceUnavailableError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Falha ao chamar backend Gemini: {exc}") from exc
+
+    @api.post("/api/v1/ai/crop-prediction")
+    def ai_crop_prediction(body: CropPredictionBody, request: Request) -> Dict[str, Any]:
+        rbac.authorize(request, ("operator", "approver", "admin"))
+        try:
+            return resolved_ai_service.crop_prediction(body.region, body.crop_type)
+        except AIServiceUnavailableError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Falha ao chamar backend Gemini: {exc}") from exc
 
     # --- Agentes, Skills e Gate Humano Persistente ---
 
@@ -333,7 +424,8 @@ def create_gateway_app(
         if dossier is None:
             raise HTTPException(status_code=404, detail=f"Dossiê não encontrado para lote '{lote_id}'")
         if format == "html":
-            return HTMLResponse(render_dossier_html(dossier))
+            headers = {**_base_html_headers, "Content-Security-Policy": _export_csp}
+            return HTMLResponse(render_dossier_html(dossier), headers=headers)
         return JSONResponse(dossier)
 
     @api.post("/api/v1/mcp/invoke")

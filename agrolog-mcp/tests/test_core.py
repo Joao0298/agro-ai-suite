@@ -1,5 +1,12 @@
 import pytest
-from agrolog_mcp.core import *
+from agrolog_mcp.core import (
+    TaxAuditRequest,
+    auditar_tributacao_lote,
+    calcular_frete_porto,
+    checar_janela_embarque,
+    paridade_exportacao,
+    registrar_romaneio_exportacao,
+)
 def test_freight():
     r=calcular_frete_porto(100,10000,500,250); assert r["custo_total_brl"]==10750 and r["custo_brl_saca"]==6.45
 @pytest.mark.parametrize("args",[(0,1),(1,-1)])

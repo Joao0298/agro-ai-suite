@@ -2,21 +2,49 @@ import React, { useEffect, useState } from 'react';
 import {
   ApprovalRecord,
   GatewayHealth,
+  GatewayStatus,
   LearningInsights,
   SandboxFile,
+  configureGatewayAuth,
   decideApproval,
+  exportDossierHtml,
   getApprovals,
+  getConfiguredGatewayAuth,
   getGatewayHealth,
+  getGatewayStatus,
   getLearningInsights,
   getSandboxFiles,
   runExportDossier,
   runHierarchy,
+  validateEudr,
   verifyLedger,
 } from '../services/gatewayService';
 
+const DEFAULT_EUDR_GEOJSON = JSON.stringify(
+  {
+    type: 'Polygon',
+    coordinates: [
+      [
+        [-53.75, -24.72],
+        [-53.74, -24.72],
+        [-53.74, -24.71],
+        [-53.75, -24.71],
+        [-53.75, -24.72],
+      ],
+    ],
+  },
+  null,
+  2
+);
+
 const CopilotGatewayHub: React.FC = () => {
+  const initialAuth = getConfiguredGatewayAuth();
+  const [apiKeyInput, setApiKeyInput] = useState<string>(initialAuth.apiKey || '');
+  const [actorInput, setActorInput] = useState<string>(initialAuth.actorId || '');
   const [health, setHealth] = useState<GatewayHealth | null>(null);
+  const [status, setStatus] = useState<GatewayStatus | null>(null);
   const [offlineError, setOfflineError] = useState<string | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [files, setFiles] = useState<SandboxFile[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRecord[]>([]);
   const [insights, setInsights] = useState<LearningInsights | null>(null);
@@ -32,6 +60,11 @@ const CopilotGatewayHub: React.FC = () => {
   const [fobUsd, setFobUsd] = useState<number>(435);
   const [fxRate, setFxRate] = useState<number>(5.65);
 
+  // EUDR inputs
+  const [carCode, setCarCode] = useState<string>('PR-4127700-0123456789ABCDEF0123456789ABCDEF');
+  const [eudrAreaHa, setEudrAreaHa] = useState<number>(25);
+  const [eudrGeoJson, setEudrGeoJson] = useState<string>(DEFAULT_EUDR_GEOJSON);
+
   // Hierarchy inputs
   const [objective, setObjective] = useState<string>(
     'Auditar NF-e de soja para exportação UE (EUDR), validar quebra contratual e risco pós-colheita'
@@ -41,14 +74,25 @@ const CopilotGatewayHub: React.FC = () => {
 
   const refreshAll = async () => {
     try {
-      const [h, f, a, l] = await Promise.all([
-        getGatewayHealth(),
+      const h = await getGatewayHealth();
+      setHealth(h);
+      setOfflineError(null);
+    } catch (err: any) {
+      setHealth(null);
+      setStatus(null);
+      setOfflineError(err?.message || 'Gateway offline');
+      return;
+    }
+
+    try {
+      const [st, f, a, l] = await Promise.all([
+        getGatewayStatus(),
         getSandboxFiles(),
         getApprovals(),
         getLearningInsights(),
       ]);
-      setHealth(h);
-      setOfflineError(null);
+      setStatus(st);
+      setAuthError(null);
       setFiles(f.files || []);
       setApprovals((a.approvals || []).slice().reverse());
       setInsights(l);
@@ -60,14 +104,26 @@ const CopilotGatewayHub: React.FC = () => {
       if (cte && !ctePath) setCtePath(cte.relative_path);
       if (wb && !weighbillPath) setWeighbillPath(wb.relative_path);
     } catch (err: any) {
-      setHealth(null);
-      setOfflineError(err?.message || 'Gateway offline');
+      setStatus(null);
+      setAuthError(err?.message || 'Falha de autenticação ao consultar o Gateway.');
     }
   };
 
   useEffect(() => {
     refreshAll();
   }, []);
+
+  const handleApplyAuth = async (e: React.FormEvent) => {
+    e.preventDefault();
+    configureGatewayAuth({
+      apiKey: apiKeyInput.trim() || undefined,
+      actorId: actorInput.trim() || undefined,
+    });
+    if (actorInput.trim()) {
+      setOperatorId(actorInput.trim());
+    }
+    await refreshAll();
+  };
 
   const handleRunDossier = async () => {
     setLoading(true);
@@ -86,6 +142,40 @@ const CopilotGatewayHub: React.FC = () => {
       });
       setOutputJson(JSON.stringify(data, null, 2));
       await refreshAll();
+    } catch (err: any) {
+      setOutputJson(JSON.stringify({ error: err?.message }, null, 2));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleExportHtml = async () => {
+    setLoading(true);
+    try {
+      const html = await exportDossierHtml(loteId);
+      const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      window.open(url, '_blank', 'noopener,noreferrer');
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (err: any) {
+      setOutputJson(JSON.stringify({ error: err?.message }, null, 2));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleValidateEudr = async () => {
+    setLoading(true);
+    try {
+      const geom = JSON.parse(eudrGeoJson);
+      const data = await validateEudr({
+        car_code: carCode.trim(),
+        geojson_geometry: geom,
+        area_ha_declarada: eudrAreaHa,
+        cultura: 'soja',
+        lote_id: loteId,
+      });
+      setOutputJson(JSON.stringify(data, null, 2));
     } catch (err: any) {
       setOutputJson(JSON.stringify({ error: err?.message }, null, 2));
     } finally {
@@ -119,7 +209,12 @@ const CopilotGatewayHub: React.FC = () => {
 
   const handleDecision = async (id: string, action: 'approve' | 'reject') => {
     try {
-      const res = await decideApproval(id, action, operatorId, `Decidido via React Dashboard (${action})`);
+      const res = await decideApproval(
+        id,
+        action,
+        operatorId,
+        `Decidido via React Dashboard (${action})`
+      );
       setOutputJson(JSON.stringify(res, null, 2));
       await refreshAll();
     } catch (err: any) {
@@ -144,9 +239,9 @@ const CopilotGatewayHub: React.FC = () => {
     <div className="p-6 space-y-6">
       <div className="bg-card border border-border rounded-lg p-5 flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h2 className="text-xl font-bold text-foreground">Copilot Gateway Hub (API Real v2.0)</h2>
+          <h2 className="text-xl font-bold text-foreground">Copilot Gateway Hub (API Real v2.1)</h2>
           <p className="text-sm text-muted-foreground mt-1">
-            Conecta o painel React diretamente aos servidores MCP, HumanGate SQLite, EUDR, Hierarquia Multi-Agente e Ledger SHA-256.
+            Conecta o painel React diretamente aos servidores MCP, HumanGate SQLite, Gemini backend seguro, EUDR, Hierarquia Multi-Agente e Ledger SHA-256.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -157,6 +252,17 @@ const CopilotGatewayHub: React.FC = () => {
           >
             {health ? `Gateway Online v${health.version}` : 'Gateway Offline'}
           </span>
+          {health && (
+            <span
+              className={`px-3 py-1 rounded-full text-xs font-semibold ${
+                health.ai_configured
+                  ? 'bg-emerald-500/20 text-emerald-300'
+                  : 'bg-yellow-500/20 text-yellow-300'
+              }`}
+            >
+              {health.ai_configured ? 'IA Backend Ativa' : 'IA Backend sem chave'}
+            </span>
+          )}
           <button
             type="button"
             onClick={refreshAll}
@@ -167,6 +273,41 @@ const CopilotGatewayHub: React.FC = () => {
         </div>
       </div>
 
+      {/* RBAC Auth Configuration */}
+      <form
+        onSubmit={handleApplyAuth}
+        className="bg-card border border-border rounded-lg p-4 flex flex-wrap items-end gap-3 text-sm"
+      >
+        <label className="space-y-1 flex-1 min-w-[200px]">
+          <span className="text-xs text-muted-foreground">API Key RBAC (opcional — apenas em memória)</span>
+          <input
+            type="password"
+            autoComplete="off"
+            value={apiKeyInput}
+            onChange={(e) => setApiKeyInput(e.target.value)}
+            placeholder="X-API-Key quando AGROLOG_ENFORCE_AUTH=true"
+            className="w-full px-3 py-2 rounded border border-border bg-background"
+          />
+        </label>
+        <label className="space-y-1 w-52">
+          <span className="text-xs text-muted-foreground">Actor ID (auditoria)</span>
+          <input
+            type="text"
+            autoComplete="username"
+            value={actorInput}
+            onChange={(e) => setActorInput(e.target.value)}
+            placeholder="ex.: gestor.agrolog"
+            className="w-full px-3 py-2 rounded border border-border bg-background"
+          />
+        </label>
+        <button
+          type="submit"
+          className="px-4 py-2 rounded-md border border-border bg-muted text-xs font-semibold hover:opacity-90"
+        >
+          Aplicar Credenciais
+        </button>
+      </form>
+
       {offlineError && (
         <div className="bg-yellow-500/10 border border-yellow-500/30 rounded-lg p-4 text-sm text-yellow-200">
           Gateway não encontrado ({offlineError}). Inicie na raiz do repositório:
@@ -176,27 +317,37 @@ const CopilotGatewayHub: React.FC = () => {
         </div>
       )}
 
-      {health && (
-        <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+      {authError && (
+        <div className="bg-red-500/10 border border-red-500/30 rounded-lg p-4 text-sm text-red-300" role="alert">
+          Acesso restrito ({authError}). Informe uma API Key válida acima e clique em <strong>Aplicar Credenciais</strong>.
+        </div>
+      )}
+
+      {status && (
+        <div className="grid grid-cols-2 md:grid-cols-6 gap-3">
+          <div className="bg-card border border-border rounded-lg p-3">
+            <div className="text-xs text-muted-foreground">Auth RBAC</div>
+            <div className="text-lg font-bold">{status.auth_enforced ? 'Ativo' : 'Local'}</div>
+          </div>
           <div className="bg-card border border-border rounded-lg p-3">
             <div className="text-xs text-muted-foreground">Skills</div>
-            <div className="text-lg font-bold">{health.skills_loaded}</div>
+            <div className="text-lg font-bold">{status.skills_loaded}</div>
           </div>
           <div className="bg-card border border-border rounded-lg p-3">
             <div className="text-xs text-muted-foreground">Sandbox</div>
-            <div className="text-lg font-bold">{health.sandbox_files} arq.</div>
+            <div className="text-lg font-bold">{status.sandbox_files} arq.</div>
           </div>
           <div className="bg-card border border-border rounded-lg p-3">
             <div className="text-xs text-muted-foreground">Dossiês SQLite</div>
-            <div className="text-lg font-bold">{health.dossiers_stored}</div>
+            <div className="text-lg font-bold">{status.dossiers_stored}</div>
           </div>
           <div className="bg-card border border-border rounded-lg p-3">
             <div className="text-xs text-muted-foreground">Blocos SHA-256</div>
-            <div className="text-lg font-bold">{health.ledger_blocks}</div>
+            <div className="text-lg font-bold">{status.ledger_blocks}</div>
           </div>
           <div className="bg-card border border-border rounded-lg p-3">
             <div className="text-xs text-muted-foreground">Aprendizado</div>
-            <div className="text-lg font-bold">{health.learning_events} eventos</div>
+            <div className="text-lg font-bold">{status.learning_events} ev.</div>
           </div>
         </div>
       )}
@@ -261,14 +412,14 @@ const CopilotGatewayHub: React.FC = () => {
             <button type="button" disabled={loading || !health} onClick={handleRunDossier} className="px-4 py-2 rounded-md bg-agrolog-green text-black font-semibold text-sm disabled:opacity-50">
               Gerar Dossiê Auditável
             </button>
-            <a
-              href={`/api/v1/dossier/${encodeURIComponent(loteId)}/export?format=html`}
-              target="_blank"
-              rel="noreferrer"
-              className="px-4 py-2 rounded-md border border-border text-sm font-medium hover:bg-muted"
+            <button
+              type="button"
+              disabled={loading || !health}
+              onClick={handleExportHtml}
+              className="px-4 py-2 rounded-md border border-border text-sm font-medium hover:bg-muted disabled:opacity-50"
             >
               Exportar HTML/PDF
-            </a>
+            </button>
             <button type="button" onClick={handleVerifyLedger} className="px-4 py-2 rounded-md border border-border text-sm font-medium hover:bg-muted">
               Verificar Ledger ({ledgerStatus})
             </button>
@@ -283,7 +434,7 @@ const CopilotGatewayHub: React.FC = () => {
           </div>
         </div>
 
-        {/* HumanGate Queue & Learning */}
+        {/* HumanGate Queue, EUDR & Learning */}
         <div className="bg-card border border-border rounded-lg p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="font-bold text-foreground">Fila HumanGate (SQLite)</h3>
@@ -294,7 +445,7 @@ const CopilotGatewayHub: React.FC = () => {
               className="px-2.5 py-1 text-xs rounded border border-border bg-background w-40"
             />
           </div>
-          <div className="space-y-2 max-h-56 overflow-y-auto">
+          <div className="space-y-2 max-h-48 overflow-y-auto">
             {approvals.length === 0 ? (
               <p className="text-sm text-muted-foreground">Nenhuma aprovação pendente ou registrada.</p>
             ) : (
@@ -313,6 +464,41 @@ const CopilotGatewayHub: React.FC = () => {
                 </div>
               ))
             )}
+          </div>
+
+          <div className="pt-3 border-t border-border space-y-2 text-sm">
+            <h4 className="font-semibold text-sm">Validador EUDR (Pré-DDS)</h4>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <input
+                value={carCode}
+                onChange={(e) => setCarCode(e.target.value)}
+                placeholder="Código CAR"
+                className="sm:col-span-2 px-2.5 py-1.5 text-xs rounded border border-border bg-background font-mono"
+              />
+              <input
+                type="number"
+                step="0.1"
+                min="0.1"
+                value={eudrAreaHa}
+                onChange={(e) => setEudrAreaHa(Number(e.target.value))}
+                placeholder="Área (ha)"
+                className="px-2.5 py-1.5 text-xs rounded border border-border bg-background"
+              />
+            </div>
+            <textarea
+              value={eudrGeoJson}
+              onChange={(e) => setEudrGeoJson(e.target.value)}
+              rows={3}
+              className="w-full px-2.5 py-1.5 text-xs rounded border border-border bg-background font-mono"
+            />
+            <button
+              type="button"
+              disabled={loading || !health}
+              onClick={handleValidateEudr}
+              className="px-3 py-1.5 rounded-md border border-border bg-muted text-xs font-semibold hover:opacity-90 disabled:opacity-50"
+            >
+              Validar Geometria EUDR
+            </button>
           </div>
 
           {insights && (
