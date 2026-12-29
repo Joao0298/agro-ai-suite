@@ -61,6 +61,9 @@ def test_skills_endpoint_lists_five_skills(tmp_path: Path) -> None:
         "agro-paridade-fob",
         "agro-controle-perdas",
         "agro-rastreabilidade-lote",
+        "agro-contrato-romaneio",
+        "agro-auditoria-eudr",
+        "agro-aprendizado-continuo",
     }
 
 

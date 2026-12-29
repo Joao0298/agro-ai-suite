@@ -1,0 +1,196 @@
+"""Adaptadores corporativos plugáveis (ERP, Silos IoT, Tributação CBS/IBS em shadow mode)."""
+
+from __future__ import annotations
+
+import csv
+import json
+from typing import Any, Protocol
+
+from agrolog_mcp.core import TaxAuditRequest, TaxWorkbenchAdapter
+from arquivos_baixados_mcp.sandbox import DownloadsSandbox
+
+
+class ERPAdapter(Protocol):
+    def fetch_orders(self, limit: int = 20) -> dict[str, Any]: ...
+
+
+class FileDropERPAdapter:
+    """Adaptador ERP funcional via pasta monitorada (sandbox DOWNLOADS_DIR)."""
+
+    def __init__(self, sandbox: DownloadsSandbox) -> None:
+        self.sandbox = sandbox
+
+    def fetch_orders(self, limit: int = 20) -> dict[str, Any]:
+        files = [
+            f for f in self.sandbox.list_files(limit=limit)
+            if f["format"] in {"xml", "csv", "json"}
+        ]
+        orders: list[dict[str, Any]] = []
+        for f in files[:limit]:
+            orders.append({
+                "relative_path": f["relative_path"],
+                "format": f["format"],
+                "size_bytes": f["size_bytes"],
+                "source": "sandbox_file_drop",
+            })
+        return {
+            "adapter": "file_drop_erp",
+            "connected": True,
+            "orders": orders,
+            "count": len(orders),
+        }
+
+
+class TotvsSiagriERPStub:
+    """Stub explícito para futura integração ERP TOTVS/Siagri."""
+
+    def fetch_orders(self, limit: int = 20) -> dict[str, Any]:
+        return {
+            "adapter": "totvs_siagri_stub",
+            "status": "stub_not_connected",
+            "connected": False,
+            "orders": [],
+            "message": "ERP TOTVS/Siagri não configurado; utilize FileDropERPAdapter ou forneça credenciais em produção.",
+        }
+
+
+class SiloTelemetryAdapter(Protocol):
+    def list_silos(self) -> dict[str, Any]: ...
+
+
+class LocalSiloTelemetryAdapter:
+    """Leitura local dos silos de referência com alerta de umidade (>14%)."""
+
+    def __init__(self, silos: list[dict[str, Any]] | None = None) -> None:
+        self._silos = silos or [
+            {"id_silo": "S001", "volume_t": 5000, "umidade_pct": 12.5, "local": "Toledo/PR"},
+            {"id_silo": "S002", "volume_t": 3000, "umidade_pct": 15.2, "local": "Cascavel/PR"},
+        ]
+
+    def list_silos(self) -> dict[str, Any]:
+        items = [
+            {
+                **s,
+                "alerta": "OK" if float(s["umidade_pct"]) <= 14.0 else "ALERTA: Umidade alta!",
+            }
+            for s in self._silos
+        ]
+        return {
+            "adapter": "local_silo_telemetry",
+            "connected": True,
+            "simulated": True,
+            "silos": items,
+        }
+
+
+class MQTTSiloTelemetryStub:
+    """Stub explícito para futura integração MQTT/LoRa (ex.: Procer/Kepler Weber)."""
+
+    def list_silos(self) -> dict[str, Any]:
+        return {
+            "adapter": "mqtt_silo_stub",
+            "status": "stub_not_connected",
+            "connected": False,
+            "silos": [],
+            "message": "Broker MQTT/LoRa não configurado.",
+        }
+
+
+class ShadowCBSIBSTaxAdapter(TaxWorkbenchAdapter):
+    """Adapter tributário CBS/IBS estritamente shadow e não bloqueante (estimativa indicativa)."""
+
+    def audit_shadow(self, request: TaxAuditRequest) -> dict[str, Any]:
+        if request.regime == "cbs_ibs_ativo_revisar_tabela":
+            # Alíquotas indicativas de transição apenas para simulação shadow (não fiscal)
+            cbs_rate = 0.009
+            ibs_rate = 0.001
+        else:
+            cbs_rate = 0.0
+            ibs_rate = 0.0
+        estimativa_cbs = round(request.valor_brl * cbs_rate, 2)
+        estimativa_ibs = round(request.valor_brl * ibs_rate, 2)
+        return {
+            "lote_id": request.lote_id,
+            "status": "shadow_estimated",
+            "mode": "shadow",
+            "blocking": False,
+            "tax_calculated": False,
+            "indicative_estimate_only": True,
+            "legal_tax_filing": False,
+            "regime": request.regime,
+            "valor_base_brl": round(request.valor_brl, 2),
+            "estimativa_shadow_cbs_brl": estimativa_cbs,
+            "estimativa_shadow_ibs_brl": estimativa_ibs,
+            "source": "shadow_cbs_ibs_adapter",
+            "note": "Estimativa não vinculante em modo shadow para revisão contábil/fiscal humana.",
+        }
+
+
+def get_adapters_status(sandbox: DownloadsSandbox) -> dict[str, Any]:
+    erp_local = FileDropERPAdapter(sandbox)
+    silo_local = LocalSiloTelemetryAdapter()
+    return {
+        "erp": {
+            "active": "file_drop_erp",
+            "file_drop_orders_count": erp_local.fetch_orders()["count"],
+            "totvs_siagri": TotvsSiagriERPStub().fetch_orders(),
+        },
+        "silo_telemetry": {
+            "active": "local_silo_telemetry",
+            "silos": silo_local.list_silos()["silos"],
+            "mqtt_lora": MQTTSiloTelemetryStub().list_silos(),
+        },
+        "tax_workbench": {
+            "active": "shadow_cbs_ibs_adapter",
+            "mode": "shadow",
+            "blocking": False,
+            "legal_tax_filing": False,
+        },
+        "eudr_satellite": {
+            "active": "geometry_car_validator",
+            "official_satellite_verified": False,
+            "prodes_deter_stub": True,
+        },
+    }
+
+
+def read_weighbill_from_sandbox(sandbox: DownloadsSandbox, relative_path: str) -> dict[str, Any]:
+    """Lê primeira linha de dados de um arquivo CSV ou XLSX de balança dentro da sandbox."""
+    resolved = sandbox.resolve(relative_path, must_exist=True)
+    sandbox._check_file(resolved)
+    suffix = resolved.suffix.lower()
+    row_dict: dict[str, Any] = {}
+    if suffix == ".csv":
+        with resolved.open("r", encoding="utf-8-sig", errors="replace", newline="") as handle:
+            reader = csv.DictReader(handle)
+            row_dict = next(reader, {}) or {}
+    elif suffix == ".xlsx":
+        from openpyxl import load_workbook
+
+        wb = load_workbook(resolved, read_only=True, data_only=True)
+        try:
+            ws = wb.worksheets[0]
+            rows = list(ws.iter_rows(min_row=1, max_row=2, values_only=True))
+            if len(rows) >= 2:
+                headers = [str(h or "").strip() for h in rows[0]]
+                row_dict = dict(zip(headers, rows[1]))
+        finally:
+            wb.close()
+    else:
+        raise ValueError(f"Unsupported weighbill format: {suffix}. Use .csv or .xlsx")
+
+    def _f(*keys: str) -> float | None:
+        for k in keys:
+            for rk, rv in row_dict.items():
+                if rk and rk.strip().lower() == k.lower() and rv not in (None, ""):
+                    return float(str(rv).replace(",", "."))
+        return None
+
+    return {
+        "source_file": relative_path,
+        "peso_bruto_kg": _f("peso_bruto_kg", "peso_bruto", "peso_kg"),
+        "umidade_percentual": _f("umidade_percentual", "umidade_pct", "umidade"),
+        "impureza_percentual": _f("impureza_percentual", "impureza_pct", "impureza"),
+        "avariados_percentual": _f("avariados_percentual", "avariados_pct", "avariados"),
+        "raw_keys": list(row_dict.keys()),
+    }

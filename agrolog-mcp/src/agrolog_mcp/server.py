@@ -1,7 +1,9 @@
 import json,os
 from mcp.server.fastmcp import FastMCP
 from .connectors import consultar_clima_corredor as fetch_corridor_weather,consultar_ptax_bcb as fetch_ptax_bcb
+from .contracts import calcular_romaneio_contratual as pure_contract_weighbill
 from .core import calcular_frete_porto as pure_freight,paridade_exportacao as pure_parity,registrar_romaneio_exportacao as pure_weighbill,checar_janela_embarque as pure_cutoff,TaxAuditRequest,auditar_tributacao_lote as pure_tax_audit
+from .eudr import validar_conformidade_eudr as validate_eudr
 from .xml_parser import extrair_documento_fiscal_xml as parse_fiscal_xml
 mcp=FastMCP("agrolog-mcp")
 TAX_ADAPTER=None  # Inject a TaxWorkbenchAdapter implementation during host startup.
@@ -27,6 +29,10 @@ def registrar_romaneio_exportacao(lote_id:str,peso_bruto_kg:float,umidade_percen
     """Prototype weighbill calculation; no TMS persistence."""
     return {"lote_id":lote_id,"persisted_to_tms":False,**pure_weighbill(peso_bruto_kg,umidade_percentual,impureza_percentual,umidade_base_percentual,impureza_base_percentual)}
 @mcp.tool()
+def calcular_romaneio_contratual(lote_id:str,peso_bruto_kg:float,umidade_percentual:float,impureza_percentual:float,avariados_percentual:float=0.0,perfil:str="padrao_exportacao_soja",regras_custom:dict[str,float]|None=None):
+    """Configurable contractual weighbill discount calculator (stepped moisture, impurity, damaged)."""
+    return {"lote_id":lote_id,"persisted_to_tms":False,**pure_contract_weighbill(peso_bruto_kg,umidade_percentual,impureza_percentual,avariados_percentual,perfil,regras_custom)}
+@mcp.tool()
 def checar_janela_embarque(lote_id:str,cutoff_iso:str,booking_confirmado:bool,documentos_pendentes:list[str]|None=None,agora_iso:str|None=None):
     """Evaluate supplied cutoff, booking and document checklist."""
     return {"lote_id":lote_id,"carrier_connected":False,**pure_cutoff(cutoff_iso,booking_confirmado,documentos_pendentes,agora_iso)}
@@ -46,5 +52,9 @@ def consultar_ptax_bcb(data_iso:str|None=None):
 def consultar_clima_corredor(regiao:str,dias:int=5):
     """Fetch corridor precipitation forecast from Open-Meteo; fail-closed if offline."""
     return fetch_corridor_weather(regiao,dias)
+@mcp.tool()
+def validar_conformidade_eudr(car_code:str,geojson_geometry:dict,area_ha_declarada:float|None=None,data_producao_iso:str|None=None,cultura:str="soja",lote_id:str="LOTE-EUDR"):
+    """Validate CAR format and GeoJSON (>4 ha polygon rule) for EUDR pre-DDS; does not run official satellite check."""
+    return validate_eudr(car_code,geojson_geometry,area_ha_declarada=area_ha_declarada,data_producao_iso=data_producao_iso,cultura=cultura,lote_id=lote_id)
 def main(): mcp.run(transport=os.getenv("MCP_TRANSPORT","stdio"))
 if __name__=="__main__": main()

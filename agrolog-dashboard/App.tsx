@@ -8,6 +8,7 @@ import OrderSyncList from './components/OrderSyncList';
 import WeatherCalendar from './components/WeatherCalendar';
 import { ThemeProvider } from './contexts/ThemeContext';
 import AIAgentHub from './components/AIAgentHub';
+import CopilotGatewayHub from './components/CopilotGatewayHub';
 
 const AppContent: React.FC = () => {
   const [activeView, setActiveView] = useState<ActiveView>('AI Agent Hub');
@@ -25,6 +26,8 @@ const AppContent: React.FC = () => {
         return <WeatherCalendar />;
       case 'AI Feedback Kanban':
         return <AiFeedbackKanban />;
+      case 'Copilot Gateway':
+        return <CopilotGatewayHub />;
       case 'AI Agent Hub':
         return <AIAgentHub setActiveView={setActiveView} />;
       default:

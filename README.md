@@ -73,19 +73,23 @@ These modules do not replace the existing [AgroLogistics demo MCP](./agrologisti
 - [Downloads MCP](./arquivos-baixados-mcp): sandboxed CSV/XLSX/PDF/JSON/TXT/XML listing, reading, search and explicitly confirmed organization.
 - [Complete setup, contracts, security and client configuration](./docs/MCP-SERVERS.md).
 
-## AgroLog Copilot & Gateway Unificado (Cenário B + Kit de Agentes)
+## AgroLog OS v2.0 — Todas as 4 Fases + Hierarquia Multi-Agente
 
-Os pacotes [agrolog-copilot](./agrolog-copilot), [agents](./agents), [agrochain-mcp](./agrochain-mcp) e [gateway](./gateway) unificam a camada de copiloto determinístico sobre os XMLs NF-e/CT-e com 5 skills (`SKILL.md`) e gate humano *fail-closed*:
-- **Parser XML seguro** (`extrair_documento_fiscal_xml` em `agrolog-mcp`): bloqueio de DTD/XXE, suporte a namespace SEFAZ e mascaramento de CNPJ/CPF/chave de acesso.
-- **Conectores públicos opcionais** (`consultar_ptax_bcb` e `consultar_clima_corredor`): *fail-closed* (nunca inventam cotação ou clima se offline).
-- **Orquestrador de Agentes + HumanGate** ([agents/orchestrator.py](./agents/orchestrator.py)): roteia as 5 skills, bloqueia ações com `commit_action=true` até aprovação humana explícita e grava trilha `SHA-256`.
-- **Gateway FastAPI unificado + UI local** ([gateway/main.py](./gateway/main.py)): expõe `/skills`, `/orchestrate`, `/approvals`, `/api/v1/dossier/run`, `/api/v1/mcp/invoke` e `/api/v1/ledger/verify`.
+O ecossistema integra [agrolog-dashboard](./agrolog-dashboard) (React 19), [agrolog-copilot](./agrolog-copilot), [agents](./agents) (8 skills `SKILL.md`), [agrochain-mcp](./agrochain-mcp) e [gateway](./gateway) v2.0:
+- **Fase 1 (Base & CI):** `HumanGate` persistente em **SQLite** com segregação de funções, **`agrolog-dashboard` conectado ao Gateway** (`CopilotGatewayHub.tsx`) e CI no GitHub Actions (`.github/workflows/ci.yml`).
+- **Fase 2 (Piloto Operacional):** Regras contratuais escalonadas (`calcular_romaneio_contratual`), ingestão de planilha de balança (CSV/XLSX) e exportação de dossiê **HTML/PDF e JSON** com selo SHA-256.
+- **Fase 3 (Multi-usuário & RBAC):** `SQLiteCopilotStore` (pronto para Postgres/Supabase via `StoreProtocol`) e `RBACManager` (`viewer`, `operator`, `approver`, `admin`) via `AGROLOG_ENFORCE_AUTH=true`.
+- **Fase 4 (EUDR, Adaptadores & Hierarquia):** Validador **EUDR** (CAR + GeoJSON >4 ha + pré-DDS SHA-256), adaptadores corporativos (`FileDropERPAdapter`, `ShadowCBSIBSTaxAdapter`, stubs explícitos TOTVS/MQTT), **Hierarquia Multi-Agente** (Pesquisa → Arquitetura → Especialistas → Validador/Crítico em loop) e **`ContinuousLearningEngine`**. Veja [`docs/LEARNING_AND_HIERARCHY.md`](./docs/LEARNING_AND_HIERARCHY.md).
 
 ```bash
+# Backend + Testes
 python3 -m venv .venv
 .venv/bin/pip install -e ./agrolog-mcp -e ./agrolob-mcp -e ./arquivos-baixados-mcp -e ./agrolog-copilot
 .venv/bin/pip install -r gateway/requirements.txt pytest httpx
 .venv/bin/pytest -v
 .venv/bin/uvicorn gateway.main:app --host 127.0.0.1 --port 8000
+
+# Dashboard React 19 (em outro terminal)
+cd agrolog-dashboard && npm install && npm run dev
 ```
 

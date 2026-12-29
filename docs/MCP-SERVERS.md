@@ -27,18 +27,20 @@ Each package declares dependencies in pyproject.toml; no shared global environme
 ## AgroLog Export Logistics
 
 The separate agrolog-mcp package provides:
-- Tools: calcular_frete_porto, paridade_exportacao, registrar_romaneio_exportacao, checar_janela_embarque, auditar_tributacao_lote, extrair_documento_fiscal_xml, consultar_ptax_bcb and consultar_clima_corredor.
+- Tools: calcular_frete_porto, paridade_exportacao, registrar_romaneio_exportacao, calcular_romaneio_contratual, checar_janela_embarque, auditar_tributacao_lote, extrair_documento_fiscal_xml, consultar_ptax_bcb, consultar_clima_corredor and validar_conformidade_eudr.
 - Resource: agrolog://portos/nacionais.
 - Pure calculations use caller-supplied values; FOB/FX and freight are not live quotes.
+- calcular_romaneio_contratual supports configurable profiles (`padrao_exportacao_soja`, `milho_cooperativa_pr`, `soja_premium_eudr`) with stepped moisture discounts above critical thresholds.
+- validar_conformidade_eudr validates CAR format, Brazil WGS84 GeoJSON (>4 ha requires Polygon/MultiPolygon), cutoff date (2020-12-31) and pre-DDS SHA-256 hash (`official_satellite_verified=False`).
 - extrair_documento_fiscal_xml parses SEFAZ NF-e/CT-e XML safely (DTD/XXE rejected, defusedxml, masked CNPJ/CPF/access keys, requires_human_review=True).
 - consultar_ptax_bcb (Banco Central Olinda) and consultar_clima_corredor (Open-Meteo) are optional, fail-closed public connectors: if offline or disabled, they return status=offline_or_unavailable and None values rather than fabricated data.
-- TaxWorkbenchAdapter is injected by the host and always runs in non-blocking shadow mode. The default adapter is an explicit local stub.
+- TaxWorkbenchAdapter is injected by the host and always runs in non-blocking shadow mode (`ShadowCBSIBSTaxAdapter` in `agrolog-copilot` provides indicative shadow-only estimates).
 - Weighbill shrink logic is a prototype formula and must be validated against each commercial contract.
 - No tax engine, TMS, carrier or booking provider is connected.
 
 In agrolob-mcp, `OpenMeteoWeatherConnector` is available as an optional `WeatherConnector` implementation; `StubWeatherConnector` and `StubCommodityQuoteConnector` remain the safe defaults.
 
-For end-to-end orchestration with a FastAPI backend, SHA-256 JSONL audit ledger and local web UI, see `agrolog-copilot/`.
+For end-to-end orchestration with Gateway v2.0 (FastAPI, SQLite store, RBAC, SHA-256 JSONL audit ledger, hierarchical multi-agent loop and continuous learning), see `gateway/main.py` and `docs/LEARNING_AND_HIERARCHY.md`.
 
 Install independently from agrolog-mcp with pip install -e ".[dev]", run pytest, then python -m agrolog_mcp.server.
 See PRD-AGROLOG-MCP.md for assumptions, acceptance criteria and roadmap.

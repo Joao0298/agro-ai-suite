@@ -1,0 +1,176 @@
+/**
+ * Typed client for the unified AgroLog OS FastAPI Gateway (v2.0.0).
+ */
+
+const RAW_BASE_URL = (import.meta.env.VITE_GATEWAY_URL as string | undefined) || '';
+const BASE_URL = RAW_BASE_URL.replace(/\/+$/, '');
+
+export interface GatewayAuthConfig {
+  apiKey?: string;
+  actorId?: string;
+}
+
+let defaultAuth: GatewayAuthConfig = {};
+
+export function configureGatewayAuth(auth: GatewayAuthConfig): void {
+  defaultAuth = { ...auth };
+}
+
+function buildHeaders(auth?: GatewayAuthConfig, extra?: HeadersInit): Headers {
+  const headers = new Headers(extra);
+  if (!headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  const apiKey = auth?.apiKey ?? defaultAuth.apiKey;
+  const actorId = auth?.actorId ?? defaultAuth.actorId;
+  if (apiKey) headers.set('X-API-Key', apiKey);
+  if (actorId) headers.set('X-Actor-Id', actorId);
+  return headers;
+}
+
+async function requestJson<T>(
+  path: string,
+  options: RequestInit = {},
+  auth?: GatewayAuthConfig
+): Promise<T> {
+  const res = await fetch(`${BASE_URL}${path}`, {
+    ...options,
+    headers: buildHeaders(auth, options.headers),
+  });
+  const text = await res.text();
+  let data: any = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = null;
+    }
+  }
+  if (!res.ok) {
+    throw new Error(data?.detail || text || `HTTP ${res.status}`);
+  }
+  return (data ?? {}) as T;
+}
+
+export interface GatewayHealth {
+  status: string;
+  version: string;
+  auth_enforced: boolean;
+  skills_loaded: number;
+  sandbox_files: number;
+  ledger_blocks: number;
+  dossiers_stored: number;
+  learning_events: number;
+}
+
+export interface SkillSummary {
+  name: string;
+  agent: string;
+  mcp_server: string;
+  human_gate: boolean;
+  description: string;
+}
+
+export interface SandboxFile {
+  name: string;
+  relative_path: string;
+  size_bytes: number;
+  format: string;
+}
+
+export interface ApprovalRecord {
+  approval_id: string;
+  agent: string;
+  skill: string;
+  mcp_server: string;
+  tool: string;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  requested_by?: string | null;
+  decided_by?: string | null;
+  created_at: string;
+}
+
+export interface LearningInsights {
+  total_events: number;
+  approval_rate_pct: number | null;
+  top_alerts: { tag: string; count: number }[];
+  recommendations: string[];
+  persisted: boolean;
+}
+
+export const getGatewayHealth = (auth?: GatewayAuthConfig) => requestJson<GatewayHealth>('/health', {}, auth);
+export const getSkills = (auth?: GatewayAuthConfig) => requestJson<{ skills: SkillSummary[] }>('/skills', {}, auth);
+export const getSandboxFiles = (auth?: GatewayAuthConfig) =>
+  requestJson<{ files: SandboxFile[]; count: number }>('/api/v1/sandbox/files', {}, auth);
+export const getApprovals = (status?: string, auth?: GatewayAuthConfig) =>
+  requestJson<{ approvals: ApprovalRecord[] }>(
+    status ? `/approvals?status=${encodeURIComponent(status)}` : '/approvals',
+    {},
+    auth
+  );
+export const decideApproval = (
+  approvalId: string,
+  action: 'approve' | 'reject',
+  decidedBy: string,
+  note = '',
+  auth?: GatewayAuthConfig
+) =>
+  requestJson<Record<string, unknown>>(
+    `/approvals/${encodeURIComponent(approvalId)}/${action}`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ decided_by: decidedBy, note }),
+    },
+    auth
+  );
+export const runExportDossier = (payload: Record<string, unknown>, auth?: GatewayAuthConfig) =>
+  requestJson<Record<string, unknown>>(
+    '/api/v1/dossier/run',
+    { method: 'POST', body: JSON.stringify(payload) },
+    auth
+  );
+export const getDossiers = (auth?: GatewayAuthConfig) =>
+  requestJson<{ dossiers: Record<string, unknown>[]; count: number }>('/api/v1/dossiers', {}, auth);
+export const getAdaptersStatus = (auth?: GatewayAuthConfig) =>
+  requestJson<Record<string, unknown>>('/api/v1/adapters/status', {}, auth);
+export const dispatchAgent = (payload: Record<string, unknown>, auth?: GatewayAuthConfig) =>
+  requestJson<Record<string, unknown>>(
+    '/orchestrate',
+    { method: 'POST', body: JSON.stringify(payload) },
+    auth
+  );
+export const invokeMcpTool = (
+  server: string,
+  tool: string,
+  args: Record<string, unknown>,
+  auth?: GatewayAuthConfig
+) =>
+  requestJson<Record<string, unknown>>(
+    '/api/v1/mcp/invoke',
+    { method: 'POST', body: JSON.stringify({ server, tool, arguments: args }) },
+    auth
+  );
+export const getLedger = (auth?: GatewayAuthConfig) =>
+  requestJson<{ blocks: Record<string, unknown>[]; count: number }>('/api/v1/ledger', {}, auth);
+export const verifyLedger = (auth?: GatewayAuthConfig) =>
+  requestJson<{ valid: boolean; total_blocks: number; broken_at_index: number | null }>('/api/v1/ledger/verify', {}, auth);
+export const validateEudr = (payload: Record<string, unknown>, auth?: GatewayAuthConfig) =>
+  requestJson<Record<string, unknown>>(
+    '/api/v1/eudr/validate',
+    { method: 'POST', body: JSON.stringify(payload) },
+    auth
+  );
+export const runHierarchy = (payload: Record<string, unknown>, auth?: GatewayAuthConfig) =>
+  requestJson<Record<string, unknown>>(
+    '/api/v1/hierarchy/run',
+    { method: 'POST', body: JSON.stringify(payload) },
+    auth
+  );
+export const getLearningInsights = (auth?: GatewayAuthConfig) =>
+  requestJson<LearningInsights>('/api/v1/learning/insights', {}, auth);
+export const submitLearningFeedback = (payload: Record<string, unknown>, auth?: GatewayAuthConfig) =>
+  requestJson<Record<string, unknown>>(
+    '/api/v1/learning/feedback',
+    { method: 'POST', body: JSON.stringify(payload) },
+    auth
+  );

@@ -6,10 +6,7 @@ import re
 import xml.etree.ElementTree as StdET
 from typing import Any
 
-try:
-    from defusedxml import ElementTree as SafeET
-except ImportError:  # pragma: no cover - fallback guarded by explicit DTD rejection
-    SafeET = StdET
+from defusedxml import ElementTree as SafeET
 
 MAX_XML_BYTES = 2_000_000
 _DTD_OR_ENTITY_RE = re.compile(r"<!\s*(DOCTYPE|ENTITY)\b", re.IGNORECASE)

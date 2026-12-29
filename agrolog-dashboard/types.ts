@@ -114,5 +114,5 @@ export type KanbanData = KanbanCategory[];
 // --- Navigation Types ---
 export type MainView = 'Overview' | 'Operations' | 'AI Agent Hub';
 export type OperationsView = 'Fleet Timeline' | 'Order Sync List' | 'Weather Calendar';
-export type AIAgentHubView = 'AI Agent Hub' | 'AI Feedback Kanban';
+export type AIAgentHubView = 'AI Agent Hub' | 'AI Feedback Kanban' | 'Copilot Gateway';
 export type ActiveView = MainView | AIAgentHubView | OperationsView;

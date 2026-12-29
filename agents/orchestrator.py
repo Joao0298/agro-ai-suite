@@ -20,16 +20,21 @@ for _extra in (
         sys.path.insert(0, str(_extra))
 
 from agents.human_gate import HumanGate
+from agents.learning import ContinuousLearningEngine
 from agents.registry import SkillDefinition, load_skills
 
 try:
     from agrolog_mcp.connectors import consultar_clima_corredor, consultar_ptax_bcb
+    from agrolog_mcp.contracts import calcular_romaneio_contratual
     from agrolog_mcp.core import paridade_exportacao as mcp_paridade_exportacao
+    from agrolog_mcp.eudr import validar_conformidade_eudr
     from agrolog_mcp.xml_parser import extrair_documento_fiscal_xml
 except ImportError:
     consultar_clima_corredor = None
     consultar_ptax_bcb = None
+    calcular_romaneio_contratual = None
     mcp_paridade_exportacao = None
+    validar_conformidade_eudr = None
     extrair_documento_fiscal_xml = None
 
 
@@ -60,13 +65,16 @@ class AgroLogOrchestrator:
         *,
         sandbox: Any = None,
         ledger: Any = None,
+        gate_db_path: Optional[Path | str] = None,
+        learning_engine: Optional[ContinuousLearningEngine] = None,
         ptax_fetcher: Optional[Callable[[str, float], dict[str, Any]]] = None,
         weather_fetcher: Optional[Callable[[str, float], dict[str, Any]]] = None,
     ) -> None:
         self.skills: Dict[str, SkillDefinition] = load_skills(skills_dir)
-        self.gate = HumanGate()
+        self.gate = HumanGate(db_path=gate_db_path)
         self.sandbox = sandbox
         self.ledger = ledger
+        self.learning_engine = learning_engine or ContinuousLearningEngine()
         self.ptax_fetcher = ptax_fetcher
         self.weather_fetcher = weather_fetcher
         self._tool_handlers: Dict[str, Callable[[Dict[str, Any]], Dict[str, Any]]] = {
@@ -75,10 +83,19 @@ class AgroLogOrchestrator:
             "agro-paridade-fob": self._run_paridade_fob,
             "agro-controle-perdas": self._run_controle_perdas,
             "agro-rastreabilidade-lote": self._run_rastreabilidade_lote,
+            "agro-contrato-romaneio": self._run_contrato_romaneio,
+            "agro-auditoria-eudr": self._run_auditoria_eudr,
+            "agro-aprendizado-continuo": self._run_aprendizado_continuo,
         }
 
     def route_skill(self, query: str) -> str:
         q = query.lower()
+        if any(k in q for k in ("eudr", "car", "geojson", "desmatamento", "dds")):
+            return "agro-auditoria-eudr"
+        if any(k in q for k in ("contrato", "avariad", "quebra", "desconto")):
+            return "agro-contrato-romaneio"
+        if any(k in q for k in ("aprendizado", "feedback", "insight", "evolu")):
+            return "agro-aprendizado-continuo"
         if any(k in q for k in ("nf-e", "nfe", "ct-e", "cte", "xml", "romaneio", "pdf", "extrair")):
             return "agro-ingest-romaneio"
         if any(k in q for k in ("fob", "paridade", "exporta", "saca", "câmbio", "cambio")):
@@ -96,6 +113,7 @@ class AgroLogOrchestrator:
         query: str = "",
         arguments: Optional[Dict[str, Any]] = None,
         commit_action: bool = False,
+        requested_by: Optional[str] = None,
     ) -> Dict[str, Any]:
         resolved_name = skill_name or self.route_skill(query)
         if resolved_name not in self.skills:
@@ -113,6 +131,12 @@ class AgroLogOrchestrator:
                 tool=f"commit_{skill.name.replace('-', '_')}",
                 arguments=args,
                 reason="Ação com efeito operacional/comercial requer aprovação humana explícita.",
+                requested_by=requested_by,
+            )
+            self.learning_engine.record(
+                skill=skill.name,
+                outcome="AWAITING_APPROVAL",
+                actor=requested_by or "system",
             )
             return {
                 "status": "AWAITING_APPROVAL",
@@ -124,6 +148,11 @@ class AgroLogOrchestrator:
 
         handler = self._tool_handlers[skill.name]
         result = handler(args)
+        self.learning_engine.record(
+            skill=skill.name,
+            outcome="COMPLETED",
+            actor=requested_by or "system",
+        )
         return {
             "status": "COMPLETED",
             "skill": skill.name,
@@ -133,10 +162,28 @@ class AgroLogOrchestrator:
             "result": result,
         }
 
-    def execute_approved(self, approval_id: str, decided_by: str, note: str = "") -> Dict[str, Any]:
-        req = self.gate.approve(approval_id, decided_by=decided_by, note=note)
+    def execute_approved(
+        self,
+        approval_id: str,
+        decided_by: str,
+        note: str = "",
+        *,
+        enforce_segregation: bool = False,
+    ) -> Dict[str, Any]:
+        req = self.gate.approve(
+            approval_id,
+            decided_by=decided_by,
+            note=note,
+            enforce_segregation=enforce_segregation,
+        )
         handler = self._tool_handlers[req.skill]
         result = handler(req.arguments)
+        self.learning_engine.record(
+            skill=req.skill,
+            outcome="EXECUTED_AFTER_APPROVAL",
+            actor=decided_by,
+            feedback_note=note,
+        )
         response: Dict[str, Any] = {
             "status": "EXECUTED_AFTER_APPROVAL",
             "approval": asdict(req),
@@ -162,15 +209,13 @@ class AgroLogOrchestrator:
             response["audit_block"] = audit_block
         return response
 
-    # --- Handlers unificados (kit + Cenário B real) ---
+    # --- Handlers unificados (kit + Cenário B real + Fases 1-4) ---
 
     def _run_ingest_romaneio(self, args: Dict[str, Any]) -> Dict[str, Any]:
-        # 1) XML inline (NF-e / CT-e) via parser seguro SEFAZ
         xml_content = args.get("xml_content")
         if xml_content and extrair_documento_fiscal_xml is not None:
             return extrair_documento_fiscal_xml(str(xml_content))
 
-        # 2) Arquivo confinado na sandbox (DOWNLOADS_DIR)
         file_path = args.get("file_path")
         if file_path is not None:
             if self.sandbox is None:
@@ -184,7 +229,6 @@ class AgroLogOrchestrator:
                 return parsed
             return self.sandbox.read_file(str(file_path))
 
-        # 3) Extração textual simples retrocompatível
         raw = str(args.get("raw_text", "")).strip()
         lower = raw.lower()
         crop = "Milho" if "milho" in lower else "Suínos" if ("suín" in lower or "suin" in lower) else "Soja"
@@ -242,7 +286,6 @@ class AgroLogOrchestrator:
         if use_live_ptax and consultar_ptax_bcb is not None:
             ptax_info = consultar_ptax_bcb(allow_live=True, fetcher=self.ptax_fetcher)
 
-        # Modo exportação direto (agrolog-mcp.core.paridade_exportacao)
         if "fob_usd_tonelada" in args and mcp_paridade_exportacao is not None:
             fob = float(args["fob_usd_tonelada"])
             fx_raw = args.get("cambio_brl_usd")
@@ -261,7 +304,6 @@ class AgroLogOrchestrator:
                 res["live_market_data"] = True
             return {"tool": "paridade_exportacao", **res, "ptax": ptax_info}
 
-        # Modo retrocompatível (preco_saca_brl -> FOB USD/t)
         saca = max(0.0, float(args.get("preco_saca_brl", 132.0)))
         frete = max(0.0, float(args.get("frete_brl_t", 310.0)))
         fx_val = args.get("cambio_usd_brl")
@@ -302,3 +344,38 @@ class AgroLogOrchestrator:
         if registrar_lote_rastreavel is not None:
             return registrar_lote_rastreavel(cultura, origem, peso, ledger=self.ledger)
         return {"cultura": cultura, "origem": origem, "peso_toneladas": peso, "status": "fallback"}
+
+    def _run_contrato_romaneio(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        if calcular_romaneio_contratual is None:
+            raise RuntimeError("agrolog_mcp.contracts indisponível")
+        return calcular_romaneio_contratual(
+            peso_bruto_kg=float(args.get("peso_bruto_kg", 38000.0)),
+            umidade_percentual=float(args.get("umidade_percentual", 14.0)),
+            impureza_percentual=float(args.get("impureza_percentual", 1.0)),
+            avariados_percentual=float(args.get("avariados_percentual", 0.0)),
+            perfil=str(args.get("perfil", args.get("contrato_perfil", "padrao_exportacao_soja"))),
+            regras_custom=args.get("regras_custom"),
+        )
+
+    def _run_auditoria_eudr(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        if validar_conformidade_eudr is None:
+            raise RuntimeError("agrolog_mcp.eudr indisponível")
+        return validar_conformidade_eudr(
+            car_code=str(args.get("car_code", "")),
+            geojson_geometry=args.get("geojson_geometry") or {},
+            area_ha_declarada=args.get("area_ha_declarada"),
+            data_producao_iso=args.get("data_producao_iso"),
+            cultura=str(args.get("cultura", "soja")),
+            lote_id=str(args.get("lote_id", "LOTE-EUDR")),
+        )
+
+    def _run_aprendizado_continuo(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        if args.get("feedback_note"):
+            self.learning_engine.record(
+                skill=str(args.get("skill", "operator_feedback")),
+                outcome=str(args.get("outcome", "FEEDBACK")),
+                actor=str(args.get("actor", "operator")),
+                alert_tags=args.get("alert_tags") or [],
+                feedback_note=str(args["feedback_note"]),
+            )
+        return self.learning_engine.get_insights()

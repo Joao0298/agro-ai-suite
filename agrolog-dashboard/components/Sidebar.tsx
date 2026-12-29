@@ -53,7 +53,7 @@ const SubNavLink: React.FC<{
 
 const Sidebar: React.FC<SidebarProps> = ({ activeView, setActiveView }) => {
   const isOperationsActive = ['Operations', 'Fleet Timeline', 'Order Sync List', 'Weather Calendar'].includes(activeView);
-  const isAIAgentHubActive = ['AI Agent Hub', 'AI Feedback Kanban'].includes(activeView);
+  const isAIAgentHubActive = ['AI Agent Hub', 'AI Feedback Kanban', 'Copilot Gateway'].includes(activeView);
 
   return (
     <div className="w-64 bg-gray-900 text-white flex flex-col flex-shrink-0">
@@ -97,6 +97,7 @@ const Sidebar: React.FC<SidebarProps> = ({ activeView, setActiveView }) => {
           />
           {isAIAgentHubActive && (
              <div className="mt-1 space-y-1">
+                <SubNavLink label="Copilot Gateway" isActive={activeView === 'Copilot Gateway'} onClick={() => setActiveView('Copilot Gateway')} />
                 <SubNavLink label="Feedback Kanban" isActive={activeView === 'AI Feedback Kanban'} onClick={() => setActiveView('AI Feedback Kanban')} />
             </div>
           )}

@@ -20,6 +20,7 @@
     "noUnusedParameters": false
   },
   "include": [
+    "vite-env.d.ts",
     "App.tsx",
     "index.tsx",
     "types.ts",

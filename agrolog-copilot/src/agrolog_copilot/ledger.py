@@ -6,6 +6,7 @@ import hashlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+import threading
 from typing import Any
 
 GENESIS_HASH = "0" * 64
@@ -33,10 +34,11 @@ def _compute_block_hash(block: dict[str, Any]) -> str:
 
 
 class AuditLedger:
-    """Thread-simple append-only JSONL ledger with verifiable SHA-256 chaining."""
+    """Append-only JSONL ledger protected by a process lock and verifiable SHA-256 chaining."""
 
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
+        self._lock = threading.Lock()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         if not self.path.exists():
             self.path.touch()
@@ -57,36 +59,38 @@ class AuditLedger:
             raise ValueError("lote_id must be non-empty")
         if not event_type.strip():
             raise ValueError("event_type must be non-empty")
-        existing = self._read_all()
-        prev_hash = existing[-1]["hash"] if existing else GENESIS_HASH
-        index = len(existing) + 1
-        payload_hash = _sha256_hex(_canonical_json(payload))
-        summary = {
-            key: payload[key]
-            for key in (
-                "porto_id",
-                "peso_liquido_kg",
-                "paridade_liquida_brl_saca",
-                "custo_total_frete_brl",
-                "janela_status",
-                "human_approval_required",
-                "alert_count",
-            )
-            if key in payload
-        }
-        block: dict[str, Any] = {
-            "index": index,
-            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
-            "prev_hash": prev_hash,
-            "lote_id": lote_id.strip(),
-            "event_type": event_type.strip(),
-            "payload_summary": summary,
-            "payload_hash": payload_hash,
-        }
-        block["hash"] = _compute_block_hash(block)
-        with self.path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(block, ensure_ascii=False) + "\n")
-        return block
+        with self._lock:
+            existing = self._read_all()
+            prev_hash = existing[-1]["hash"] if existing else GENESIS_HASH
+            index = len(existing) + 1
+            payload_hash = _sha256_hex(_canonical_json(payload))
+            summary = {
+                key: payload[key]
+                for key in (
+                    "porto_id",
+                    "peso_liquido_kg",
+                    "paridade_liquida_brl_saca",
+                    "custo_total_frete_brl",
+                    "janela_status",
+                    "human_approval_required",
+                    "alert_count",
+                    "eudr_dds_hash",
+                )
+                if key in payload
+            }
+            block: dict[str, Any] = {
+                "index": index,
+                "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+                "prev_hash": prev_hash,
+                "lote_id": lote_id.strip(),
+                "event_type": event_type.strip(),
+                "payload_summary": summary,
+                "payload_hash": payload_hash,
+            }
+            block["hash"] = _compute_block_hash(block)
+            with self.path.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(block, ensure_ascii=False) + "\n")
+            return block
 
     def list_blocks(self, limit: int = 100) -> list[dict[str, Any]]:
         blocks = self._read_all()

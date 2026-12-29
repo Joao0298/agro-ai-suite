@@ -18,9 +18,12 @@ class TestAgroLogAgents(unittest.TestCase):
 
     def test_loads_all_five_skills(self) -> None:
         skills = load_skills()
-        self.assertEqual(len(skills), 5)
+        self.assertGreaterEqual(len(skills), 5)
         self.assertIn("agro-paridade-fob", skills)
         self.assertIn("agro-rastreabilidade-lote", skills)
+        self.assertIn("agro-contrato-romaneio", skills)
+        self.assertIn("agro-auditoria-eudr", skills)
+        self.assertIn("agro-aprendizado-continuo", skills)
 
     def test_fob_calculation_read_only(self) -> None:
         res = self.orch.dispatch(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import html as _html
 from typing import Any, Callable
 
 from pydantic import BaseModel, Field
@@ -14,18 +15,23 @@ from agrolob_mcp.core import (
     estimativa_safra,
 )
 from agrolog_mcp.connectors import consultar_clima_corredor, consultar_ptax_bcb
+from agrolog_mcp.contracts import calcular_romaneio_contratual
 from agrolog_mcp.core import (
     TaxAuditRequest,
+    TaxWorkbenchAdapter,
     auditar_tributacao_lote,
     calcular_frete_porto,
     checar_janela_embarque,
     paridade_exportacao,
     registrar_romaneio_exportacao,
 )
+from agrolog_mcp.eudr import validar_conformidade_eudr
 from agrolog_mcp.xml_parser import extrair_documento_fiscal_xml
 from arquivos_baixados_mcp.sandbox import DownloadsSandbox
 
+from .adapters import ShadowCBSIBSTaxAdapter, read_weighbill_from_sandbox
 from .ledger import AuditLedger
+from .store import StoreProtocol
 
 PORTS_MAP: dict[str, dict[str, str]] = {
     "paranagua": {"id": "paranagua", "nome": "Porto de Paranaguá", "uf": "PR", "clima_key": "paranagua_pr"},
@@ -56,12 +62,78 @@ def _predict_rain_delay_days(rain_days: int) -> float:
     return round(max(0.0, 0.5 * rain_days + 0.5), 2)
 
 
+def render_dossier_html(dossier: dict[str, Any]) -> str:
+    """Renderiza dossiê auditável em HTML limpo, imprimível para PDF, com selo SHA-256."""
+    esc = lambda v: _html.escape("" if v is None else str(v))
+    lote = esc(dossier.get("lote_id"))
+    porto = esc((dossier.get("porto") or {}).get("nome"))
+    rom = dossier.get("romaneio") or {}
+    frete = dossier.get("frete") or {}
+    par = dossier.get("paridade_exportacao") or {}
+    jan = dossier.get("janela_embarque") or {}
+    block = dossier.get("ledger_block") or {}
+    tax = dossier.get("auditoria_tributaria_shadow") or {}
+    eudr = dossier.get("eudr") or {}
+    alerts_html = "".join(f"<li>{esc(a)}</li>" for a in dossier.get("alerts", []))
+    steps_html = "".join(
+        f"<tr><td>{esc(s.get('step'))}</td><td>{esc(s.get('server'))}</td><td>{esc(s.get('tool'))}</td><td>{esc(s.get('status'))}</td></tr>"
+        for s in dossier.get("steps", [])
+    )
+    return f"""<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8" />
+<title>Dossiê {lote} — AgroLog OS</title>
+<style>
+  body {{ font-family: system-ui, -apple-system, sans-serif; color: #16221c; max-width: 900px; margin: 24px auto; padding: 0 16px; line-height: 1.45; }}
+  h1 {{ margin: 0 0 4px; font-size: 22px; }}
+  .meta {{ color: #4b5d54; font-size: 13px; margin-bottom: 18px; }}
+  .grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin: 14px 0; }}
+  .card {{ border: 1px solid #d0d8d3; border-radius: 8px; padding: 10px 12px; background: #f8faf9; }}
+  .label {{ font-size: 11px; text-transform: uppercase; color: #4b5d54; }}
+  .value {{ font-size: 16px; font-weight: 700; margin-top: 2px; }}
+  table {{ width: 100%; border-collapse: collapse; margin: 10px 0 18px; font-size: 13px; }}
+  th, td {{ border: 1px solid #d0d8d3; padding: 7px 9px; text-align: left; }}
+  th {{ background: #eef2ef; }}
+  .seal {{ border: 2px solid #146c43; border-radius: 8px; padding: 12px; background: #e6f4ec; font-family: ui-monospace, monospace; font-size: 12px; word-break: break-all; }}
+  .warn {{ background: #fff6db; border: 1px solid #e6c675; padding: 10px 14px; border-radius: 8px; }}
+  @media print {{ body {{ margin: 0; }} }}
+</style>
+</head>
+<body>
+  <h1>Dossiê de Exportação — {lote}</h1>
+  <div class="meta">Porto destino: {porto} | Perfil contratual: {esc(rom.get('perfil_aplicado', 'padrao_exportacao_soja'))} | Revisão humana obrigatória: {'SIM' if dossier.get('human_approval_required') else 'NÃO'}</div>
+  <div class="grid">
+    <div class="card"><div class="label">Peso Líquido</div><div class="value">{esc(rom.get('peso_liquido_kg'))} kg</div></div>
+    <div class="card"><div class="label">Frete Total</div><div class="value">R$ {esc(frete.get('custo_total_brl'))}</div></div>
+    <div class="card"><div class="label">Paridade Líquida</div><div class="value">R$ {esc(par.get('paridade_liquida_brl_saca'))}/sc</div></div>
+    <div class="card"><div class="label">Janela Embarque</div><div class="value">{esc(jan.get('status'))}</div></div>
+  </div>
+  {f'<div class="warn"><strong>Alertas ({len(dossier.get("alerts", []))}):</strong><ul>{alerts_html}</ul></div>' if alerts_html else ''}
+  <h2>Auditoria Tributária (Shadow Mode)</h2>
+  <p>Regime: {esc(tax.get('regime'))} | CBS shadow: R$ {esc(tax.get('estimativa_shadow_cbs_brl', 0))} | IBS shadow: R$ {esc(tax.get('estimativa_shadow_ibs_brl', 0))} (não vinculante, blocking={esc(tax.get('blocking'))}).</p>
+  {f'<h2>Conformidade EUDR (Pré-DDS)</h2><p>CAR: {esc(eudr.get("car_code"))} | Status: {esc(eudr.get("status"))} | Hash DDS: <code>{esc(eudr.get("dds_hash_sha256"))}</code> (verificação satelital oficial pendente).</p>' if eudr else ''}
+  <h2>Rastreabilidade de Execução (MCP Trace)</h2>
+  <table><thead><tr><th>#</th><th>Servidor</th><th>Tool</th><th>Status</th></tr></thead><tbody>{steps_html}</tbody></table>
+  <div class="seal">
+    <strong>SELO DE INTEGRIDADE SHA-256 (AuditLedger)</strong><br/>
+    Bloco: #{esc(block.get('index', 'N/A'))} | Hash: {esc(block.get('hash', 'não registrado'))}<br/>
+    PrevHash: {esc(block.get('prev_hash', 'N/A'))}
+  </div>
+</body>
+</html>"""
+
+
 class DossierRequest(BaseModel):
     lote_id: str = Field(min_length=1, max_length=64)
     nfe_relative_path: str | None = None
     nfe_xml: str | None = None
     cte_relative_path: str | None = None
     cte_xml: str | None = None
+    weighbill_relative_path: str | None = None
+    contrato_perfil: str = "padrao_exportacao_soja"
+    avariados_percentual: float = Field(default=0.0, ge=0, le=100)
+    eudr_input: dict[str, Any] | None = None
     porto_id: str = "paranagua"
     fob_usd_tonelada: float = Field(gt=0)
     cambio_brl_usd: float | None = Field(default=None, gt=0)
@@ -88,11 +160,15 @@ class AgroLogCopilotOrchestrator:
         sandbox: DownloadsSandbox,
         ledger: AuditLedger,
         *,
+        store: StoreProtocol | None = None,
+        tax_adapter: TaxWorkbenchAdapter | None = None,
         ptax_fetcher: Callable[[str, float], dict[str, Any]] | None = None,
         weather_fetcher: Callable[[str, float], dict[str, Any]] | None = None,
     ) -> None:
         self.sandbox = sandbox
         self.ledger = ledger
+        self.store = store
+        self.tax_adapter = tax_adapter or ShadowCBSIBSTaxAdapter()
         self.ptax_fetcher = ptax_fetcher
         self.weather_fetcher = weather_fetcher
 
@@ -180,6 +256,24 @@ class AgroLogCopilotOrchestrator:
             else (nfe_meta.get("impureza_percentual") if nfe_meta.get("impureza_percentual") is not None else 1.0)
         )
 
+        # Optional weighbill CSV/XLSX from sandbox
+        weighbill_meta: dict[str, Any] = {}
+        if req.weighbill_relative_path:
+            weighbill_meta = read_weighbill_from_sandbox(self.sandbox, req.weighbill_relative_path)
+            loaded_sources["weighbill"] = f"sandbox:{req.weighbill_relative_path}"
+            if weighbill_meta.get("peso_bruto_kg") is not None:
+                peso_bruto_kg = float(weighbill_meta["peso_bruto_kg"])
+            if req.umidade_percentual is None and weighbill_meta.get("umidade_percentual") is not None:
+                umidade_pct = float(weighbill_meta["umidade_percentual"])
+            if req.impureza_percentual is None and weighbill_meta.get("impureza_percentual") is not None:
+                impureza_pct = float(weighbill_meta["impureza_percentual"])
+
+        avariados_pct = (
+            float(weighbill_meta["avariados_percentual"])
+            if req.avariados_percentual == 0.0 and weighbill_meta.get("avariados_percentual") is not None
+            else req.avariados_percentual
+        )
+
         # Cross-document divergence check
         if nfe_data and cte_data and nfe_data.get("peso_bruto_kg") and cte_data.get("peso_kg"):
             diff_kg = abs(nfe_data["peso_bruto_kg"] - cte_data["peso_kg"])
@@ -193,17 +287,27 @@ class AgroLogCopilotOrchestrator:
             alerts.append(f"Umidade acima do padrão ({umidade_pct:.1f}% > 14,0%): risco pós-colheita e quebra técnica.")
             human_reasons.append("Umidade acima de 14%")
 
-        # Step 3: Weighbill shrink calculation
+        # Step 3: Contractual weighbill shrink calculation
         romaneio = {
             "lote_id": req.lote_id,
             "persisted_to_tms": False,
-            **registrar_romaneio_exportacao(peso_bruto_kg, umidade_pct, impureza_pct),
+            **calcular_romaneio_contratual(
+                peso_bruto_kg,
+                umidade_pct,
+                impureza_pct,
+                avariados_percentual=avariados_pct,
+                perfil=req.contrato_perfil,
+            ),
         }
+        if romaneio.get("alerta_critico"):
+            alerts.append(
+                f"Umidade crítica no perfil '{romaneio['perfil_aplicado']}': fator escalonado aplicado."
+            )
         human_reasons.append("Fórmula de romaneio requer validação contratual")
         steps.append({
             "step": 3,
             "server": "agrolog-mcp",
-            "tool": "registrar_romaneio_exportacao",
+            "tool": "calcular_romaneio_contratual",
             "status": "ok",
             "output": romaneio,
         })
@@ -360,7 +464,8 @@ class AgroLogCopilotOrchestrator:
                 regime=req.regime_tributario,
                 valor_brl=float(valor_lote_brl),
                 origem_dados="agrolog-copilot",
-            )
+            ),
+            adapter=self.tax_adapter,
         )
         steps.append({
             "step": 8,
@@ -369,6 +474,28 @@ class AgroLogCopilotOrchestrator:
             "status": "shadow_only",
             "output": tax_audit,
         })
+
+        # Optional EUDR validation (only appended to steps when eudr_input is provided)
+        eudr_result: dict[str, Any] | None = None
+        if req.eudr_input:
+            eudr_result = validar_conformidade_eudr(
+                car_code=str(req.eudr_input.get("car_code", "")),
+                geojson_geometry=req.eudr_input.get("geojson_geometry") or {},
+                area_ha_declarada=req.eudr_input.get("area_ha_declarada"),
+                data_producao_iso=req.eudr_input.get("data_producao_iso"),
+                cultura=str(req.eudr_input.get("cultura", "soja")),
+                lote_id=req.lote_id,
+            )
+            if not eudr_result.get("compliant_geometry"):
+                alerts.extend([f"EUDR: {e}" for e in eudr_result.get("errors", [])])
+            human_reasons.append("Pré-DDS EUDR exige verificação satelital oficial e revisão humana")
+            steps.append({
+                "step": len(steps) + 1,
+                "server": "agrolog-mcp",
+                "tool": "validar_conformidade_eudr",
+                "status": "ok" if eudr_result.get("compliant_geometry") else "non_compliant",
+                "output": eudr_result,
+            })
 
         human_approval_required = bool(human_reasons or alerts)
         ledger_payload = {
@@ -381,20 +508,21 @@ class AgroLogCopilotOrchestrator:
             "alert_count": len(alerts),
             "nfe_numero": nfe_data.get("numero_nf") if nfe_data else None,
             "cte_numero": cte_data.get("numero_ct") if cte_data else None,
+            "eudr_dds_hash": eudr_result.get("dds_hash_sha256") if eudr_result else None,
         }
 
         ledger_block: dict[str, Any] | None = None
         if req.registrar_no_ledger:
             ledger_block = self.ledger.append(req.lote_id, "dossier_generated", ledger_payload)
             steps.append({
-                "step": 9,
+                "step": len(steps) + 1,
                 "server": "agrolog-copilot",
                 "tool": "audit_ledger.append",
                 "status": "ok",
                 "output": ledger_block,
             })
 
-        return {
+        result = {
             "lote_id": req.lote_id,
             "porto": porto,
             "loaded_sources": loaded_sources,
@@ -404,14 +532,25 @@ class AgroLogCopilotOrchestrator:
             "clima_e_prazo": {"clima": weather_info, "previsao_prazo": previsao_prazo},
             "janela_embarque": janela,
             "auditoria_tributaria_shadow": tax_audit,
+            "eudr": eudr_result,
             "alerts": alerts,
             "human_approval_required": human_approval_required,
             "human_review_reasons": list(dict.fromkeys(human_reasons)),
             "ledger_block": ledger_block,
             "steps": steps,
         }
+        if self.store is not None:
+            self.store.save_dossier(result)
+        return result
 
-    def invoke_mcp_tool(self, server: str, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    def invoke_mcp_tool(
+        self,
+        server: str,
+        tool: str,
+        arguments: dict[str, Any],
+        *,
+        allow_mutations: bool = True,
+    ) -> dict[str, Any]:
         """Allowlisted local dispatcher invoking real Python MCP module functions."""
         s = server.strip().lower()
         t = tool.strip()
@@ -470,13 +609,39 @@ class AgroLogCopilotOrchestrator:
                             data_operacao_iso=args["data_operacao_iso"],
                             regime=args["regime"],
                             valor_brl=float(args["valor_brl"]),
-                        )
+                        ),
+                        adapter=self.tax_adapter,
                     ),
                 }
             if t == "extrair_documento_fiscal_xml":
                 return {
                     "server": s, "tool": t,
                     "result": extrair_documento_fiscal_xml(args["xml_content"]),
+                }
+            if t == "calcular_romaneio_contratual":
+                return {
+                    "server": s, "tool": t, "persisted_to_tms": False,
+                    "result": calcular_romaneio_contratual(
+                        args["peso_bruto_kg"],
+                        args["umidade_percentual"],
+                        args["impureza_percentual"],
+                        args.get("avariados_percentual", 0.0),
+                        args.get("perfil", "padrao_exportacao_soja"),
+                        args.get("regras_custom"),
+                        args.get("kg_por_saca", 60.0),
+                    ),
+                }
+            if t == "validar_conformidade_eudr":
+                return {
+                    "server": s, "tool": t,
+                    "result": validar_conformidade_eudr(
+                        car_code=args["car_code"],
+                        geojson_geometry=args["geojson_geometry"],
+                        area_ha_declarada=args.get("area_ha_declarada"),
+                        data_producao_iso=args.get("data_producao_iso"),
+                        cultura=args.get("cultura", "soja"),
+                        lote_id=args.get("lote_id", "LOTE-EUDR"),
+                    ),
                 }
             if t == "consultar_ptax_bcb":
                 return {
@@ -553,6 +718,11 @@ class AgroLogCopilotOrchestrator:
                     ),
                 }
             if t == "organizar_arquivo":
+                confirmar = bool(args.get("confirmar", False))
+                if confirmar and not allow_mutations:
+                    raise PermissionError(
+                        "Mutação de arquivo com confirmar=true bloqueada em /mcp/invoke; utilize /orchestrate com aprovação HumanGate."
+                    )
                 return {
                     "server": s, "tool": t,
                     "result": self.sandbox.organize_file(
@@ -560,26 +730,30 @@ class AgroLogCopilotOrchestrator:
                         args["acao"],
                         destination_folder=args.get("pasta_destino"),
                         new_name=args.get("novo_nome"),
-                        confirmar=bool(args.get("confirmar", False)),
+                        confirmar=confirmar,
                     ),
                 }
 
         if s == "agrochain-mcp":
             import importlib.util
             from pathlib import Path
+            import threading
 
-            global _AGROCHAIN_MOD_CACHE
-            mod = globals().get("_AGROCHAIN_MOD_CACHE")
-            if mod is None:
-                server_path = Path(__file__).resolve().parents[3] / "agrochain-mcp" / "server.py"
-                if not server_path.exists():
-                    raise ValueError("agrochain-mcp/server.py not found")
-                spec = importlib.util.spec_from_file_location("agrochain_mcp_server_copilot", server_path)
-                if spec is None or spec.loader is None:
-                    raise ValueError("Unable to load agrochain-mcp/server.py")
-                mod = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(mod)
-                _AGROCHAIN_MOD_CACHE = mod
+            global _AGROCHAIN_MOD_CACHE, _AGROCHAIN_MOD_LOCK
+            if "_AGROCHAIN_MOD_LOCK" not in globals():
+                _AGROCHAIN_MOD_LOCK = threading.Lock()
+            with _AGROCHAIN_MOD_LOCK:
+                mod = globals().get("_AGROCHAIN_MOD_CACHE")
+                if mod is None:
+                    server_path = Path(__file__).resolve().parents[3] / "agrochain-mcp" / "server.py"
+                    if not server_path.exists():
+                        raise ValueError("agrochain-mcp/server.py not found")
+                    spec = importlib.util.spec_from_file_location("agrochain_mcp_server_copilot", server_path)
+                    if spec is None or spec.loader is None:
+                        raise ValueError("Unable to load agrochain-mcp/server.py")
+                    mod = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(mod)
+                    _AGROCHAIN_MOD_CACHE = mod
             if t == "simular_telemetria_iot":
                 return {
                     "server": s, "tool": t,
@@ -595,6 +769,10 @@ class AgroLogCopilotOrchestrator:
                     ),
                 }
             if t == "registrar_lote_rastreavel":
+                if not allow_mutations:
+                    raise PermissionError(
+                        "Gravação de lote no ledger bloqueada em /mcp/invoke; utilize /orchestrate (skill agro-rastreabilidade-lote) com aprovação HumanGate."
+                    )
                 return {
                     "server": s, "tool": t,
                     "result": mod.registrar_lote_rastreavel(

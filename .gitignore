@@ -1,6 +1,7 @@
 # Environment & secrets
 .env
 .env.local
+.env.*
 *.env
 
 # Node / Vite
@@ -17,6 +18,12 @@ venv/
 # Generated artifacts
 agrochain-insights/outputs/
 agrolog-copilot/data/
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
 
 # OS / Editor
 .DS_Store
