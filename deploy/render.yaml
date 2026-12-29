@@ -1,4 +1,4 @@
-# Blueprint Render.com para AgroLog OS v2.2 (Gateway + Postgres + Dashboard)
+# Blueprint Render.com para AgroLog OS v3.1 (Gateway + Postgres + Dashboard)
 databases:
   - name: agrolog-postgres
     plan: starter
@@ -16,6 +16,8 @@ services:
         value: production
       - key: AGROLOG_ENFORCE_AUTH
         value: "true"
+      - key: AGROLOG_RATE_LIMIT_RPM
+        value: "120"
       - key: DATABASE_URL
         fromDatabase:
           name: agrolog-postgres
@@ -25,6 +27,12 @@ services:
       - key: AGROLOG_METRICS_TOKEN
         generateValue: true
       - key: GEMINI_API_KEY
+        sync: false
+      - key: AGROLOG_WHATSAPP_VERIFY_TOKEN
+        sync: false
+      - key: AGROLOG_WHATSAPP_APP_SECRET
+        sync: false
+      - key: AGROLOG_WHATSAPP_TENANT_MAP
         sync: false
       - key: AGROLOG_CORS_ORIGINS
         sync: false

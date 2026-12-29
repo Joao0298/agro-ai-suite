@@ -70,10 +70,12 @@ class AgroLogOrchestrator:
         learning_engine: Optional[ContinuousLearningEngine] = None,
         ptax_fetcher: Optional[Callable[[str, float], dict[str, Any]]] = None,
         weather_fetcher: Optional[Callable[[str, float], dict[str, Any]]] = None,
+        sandbox_resolver: Optional[Callable[[str], Any]] = None,
     ) -> None:
         self.skills: Dict[str, SkillDefinition] = load_skills(skills_dir)
         self.gate = HumanGate(db_path=gate_db_path, database_url=gate_database_url)
         self.sandbox = sandbox
+        self.sandbox_resolver = sandbox_resolver
         self.ledger = ledger
         self.learning_engine = learning_engine or ContinuousLearningEngine()
         self.ptax_fetcher = ptax_fetcher
@@ -152,7 +154,7 @@ class AgroLogOrchestrator:
             }
 
         handler = self._tool_handlers[skill.name]
-        if skill.name == "agro-aprendizado-continuo":
+        if skill.name in {"agro-aprendizado-continuo", "agro-ingest-romaneio", "agro-rastreabilidade-lote"}:
             args.setdefault("_tenant_id", tenant_id)
         result = handler(args)
         self.learning_engine.record(
@@ -190,7 +192,7 @@ class AgroLogOrchestrator:
         effective_tenant = req.tenant_id or tenant_id or "default"
         handler = self._tool_handlers[req.skill]
         exec_args = dict(req.arguments)
-        if req.skill == "agro-aprendizado-continuo":
+        if req.skill in {"agro-aprendizado-continuo", "agro-ingest-romaneio", "agro-rastreabilidade-lote"}:
             exec_args.setdefault("_tenant_id", effective_tenant)
         result = handler(exec_args)
         self.learning_engine.record(
@@ -223,6 +225,7 @@ class AgroLogOrchestrator:
                     "mcp_server": req.mcp_server,
                     "human_approval_required": True,
                 },
+                tenant_id=effective_tenant,
             )
             response["audit_block"] = audit_block
         return response
@@ -236,16 +239,20 @@ class AgroLogOrchestrator:
 
         file_path = args.get("file_path")
         if file_path is not None:
-            if self.sandbox is None:
+            tenant_id = str(args.get("_tenant_id") or args.get("tenant_id") or "default")
+            active_sandbox = (
+                self.sandbox_resolver(tenant_id) if self.sandbox_resolver is not None else self.sandbox
+            )
+            if active_sandbox is None:
                 raise PermissionError("Sandbox (DOWNLOADS_DIR) não configurada para leitura de file_path")
-            resolved = self.sandbox.resolve(str(file_path), must_exist=True)
-            self.sandbox.validate_file(resolved)
+            resolved = active_sandbox.resolve(str(file_path), must_exist=True)
+            active_sandbox.validate_file(resolved)
             if resolved.suffix.lower() == ".xml" and extrair_documento_fiscal_xml is not None:
                 raw_xml = resolved.read_text(encoding="utf-8-sig", errors="replace")
                 parsed = extrair_documento_fiscal_xml(raw_xml)
                 parsed["sandbox_file"] = str(file_path)
                 return parsed
-            return self.sandbox.read_file(str(file_path))
+            return active_sandbox.read_file(str(file_path))
 
         raw = str(args.get("raw_text", "")).strip()
         lower = raw.lower()
@@ -356,12 +363,22 @@ class AgroLogOrchestrator:
         return {"delta_toneladas": delta_t, "retorno_brl": round(delta_t * price_t, 2)}
 
     def _run_rastreabilidade_lote(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        tenant_id = str(args.get("_tenant_id") or args.get("tenant_id") or "default")
         cultura = str(args.get("cultura", "Soja Grão"))
         origem = str(args.get("origem", "Toledo/PR"))
         peso = float(args.get("peso_toneladas", 38.0))
         if registrar_lote_rastreavel is not None:
-            return registrar_lote_rastreavel(cultura, origem, peso, ledger=self.ledger)
-        return {"cultura": cultura, "origem": origem, "peso_toneladas": peso, "status": "fallback"}
+            try:
+                return registrar_lote_rastreavel(
+                    cultura,
+                    origem,
+                    peso,
+                    ledger=self.ledger,
+                    tenant_id=tenant_id,
+                )
+            except TypeError:
+                return registrar_lote_rastreavel(cultura, origem, peso, ledger=self.ledger)
+        return {"cultura": cultura, "origem": origem, "peso_toneladas": peso, "tenant_id": tenant_id, "status": "fallback"}
 
     def _run_contrato_romaneio(self, args: Dict[str, Any]) -> Dict[str, Any]:
         if calcular_romaneio_contratual is None:

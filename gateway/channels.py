@@ -33,6 +33,27 @@ def verify_meta_signature(raw_body: bytes, signature_header: str | None, app_sec
     return hmac.compare_digest(received_hex, expected_hex)
 
 
+def parse_whatsapp_tenant_map(raw: str | None) -> dict[str, str]:
+    """Faz parse de JSON '{"phone_number_id": "tenant_id"}' sanitizando os valores."""
+    import json
+    from agrolog_copilot.auth import sanitize_tenant_id
+
+    if not raw or not raw.strip():
+        return {}
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"AGROLOG_WHATSAPP_TENANT_MAP inválido: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError("AGROLOG_WHATSAPP_TENANT_MAP deve ser um objeto JSON")
+    result: dict[str, str] = {}
+    for phone_id, tenant_raw in data.items():
+        pid = str(phone_id).strip()
+        if pid:
+            result[pid] = sanitize_tenant_id(str(tenant_raw))
+    return result
+
+
 def parse_whatsapp_webhook(payload: dict[str, Any]) -> dict[str, Any]:
     """Normaliza payloads da Meta Cloud API, Evolution API ou formato genérico de campo."""
     if not isinstance(payload, dict):
@@ -44,6 +65,8 @@ def parse_whatsapp_webhook(payload: dict[str, Any]) -> dict[str, Any]:
         changes = (entries[0] or {}).get("changes") or []
         if changes:
             value = (changes[0] or {}).get("value") or {}
+            metadata = value.get("metadata") if isinstance(value.get("metadata"), dict) else {}
+            phone_number_id = str(metadata.get("phone_number_id") or "").strip() or None
             messages = value.get("messages") or []
             if messages:
                 msg = messages[0] or {}
@@ -60,6 +83,7 @@ def parse_whatsapp_webhook(payload: dict[str, Any]) -> dict[str, Any]:
                     media_mime = media_obj.get("mime_type")
                 return {
                     "provider": "meta_cloud_api",
+                    "phone_number_id": phone_number_id,
                     "from_phone": str(msg.get("from") or ""),
                     "text": text_body.strip(),
                     "message_type": msg_type,
@@ -83,6 +107,7 @@ def parse_whatsapp_webhook(payload: dict[str, Any]) -> dict[str, Any]:
         )
         return {
             "provider": "evolution_api",
+            "phone_number_id": str(payload.get("phone_number_id") or "").strip() or None,
             "from_phone": from_phone,
             "text": str(text_body).strip(),
             "message_type": "text",
@@ -96,6 +121,7 @@ def parse_whatsapp_webhook(payload: dict[str, Any]) -> dict[str, Any]:
     # 3) Formato genérico de campo / teste direto
     return {
         "provider": "generic",
+        "phone_number_id": str(payload.get("phone_number_id") or "").strip() or None,
         "from_phone": str(payload.get("from_phone") or payload.get("from") or ""),
         "text": str(payload.get("text") or "").strip(),
         "message_type": "media" if payload.get("media_base64") else "text",

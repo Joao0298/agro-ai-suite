@@ -1,4 +1,4 @@
-"""Append-only SHA-256 hash-chained audit ledger (JSONL local ou PostgreSQL/Supabase)."""
+"""Append-only SHA-256 hash-chained audit ledger multi-tenant (JSONL local ou PostgreSQL/Supabase)."""
 
 from __future__ import annotations
 
@@ -15,9 +15,26 @@ GENESIS_HASH = "0" * 64
 _PG_LEDGER_ADVISORY_LOCK_KEY = 7281946201
 
 
+def _norm_tenant(tenant_id: str | None) -> str:
+    val = (tenant_id or "").strip()
+    return val if val else "default"
+
+
 class LedgerProtocol(Protocol):
-    def append(self, lote_id: str, event_type: str, payload: dict[str, Any]) -> dict[str, Any]: ...
-    def list_blocks(self, limit: int = 100) -> list[dict[str, Any]]: ...
+    def append(
+        self,
+        lote_id: str,
+        event_type: str,
+        payload: dict[str, Any],
+        *,
+        tenant_id: str = "default",
+    ) -> dict[str, Any]: ...
+    def list_blocks(
+        self,
+        limit: int = 100,
+        *,
+        tenant_id: str | None = None,
+    ) -> list[dict[str, Any]]: ...
     def verify(self) -> dict[str, Any]: ...
 
 
@@ -30,7 +47,7 @@ def _sha256_hex(text: str) -> str:
 
 
 def _compute_block_hash(block: dict[str, Any]) -> str:
-    envelope = {
+    envelope: dict[str, Any] = {
         "index": block["index"],
         "timestamp_utc": block["timestamp_utc"],
         "prev_hash": block["prev_hash"],
@@ -39,6 +56,8 @@ def _compute_block_hash(block: dict[str, Any]) -> str:
         "payload_summary": block["payload_summary"],
         "payload_hash": block["payload_hash"],
     }
+    if "tenant_id" in block:
+        envelope["tenant_id"] = block["tenant_id"]
     return _sha256_hex(_canonical_json(envelope))
 
 
@@ -121,11 +140,19 @@ class AuditLedger:
             blocks.append(json.loads(line))
         return blocks
 
-    def append(self, lote_id: str, event_type: str, payload: dict[str, Any]) -> dict[str, Any]:
+    def append(
+        self,
+        lote_id: str,
+        event_type: str,
+        payload: dict[str, Any],
+        *,
+        tenant_id: str = "default",
+    ) -> dict[str, Any]:
         if not lote_id.strip():
             raise ValueError("lote_id must be non-empty")
         if not event_type.strip():
             raise ValueError("event_type must be non-empty")
+        tid = _norm_tenant(tenant_id)
         with self._lock:
             existing = self._read_all()
             prev_hash = existing[-1]["hash"] if existing else GENESIS_HASH
@@ -135,6 +162,7 @@ class AuditLedger:
                 "index": index,
                 "timestamp_utc": datetime.now(timezone.utc).isoformat(),
                 "prev_hash": prev_hash,
+                "tenant_id": tid,
                 "lote_id": lote_id.strip(),
                 "event_type": event_type.strip(),
                 "payload_summary": _build_summary(payload),
@@ -145,10 +173,18 @@ class AuditLedger:
                 handle.write(json.dumps(block, ensure_ascii=False) + "\n")
             return block
 
-    def list_blocks(self, limit: int = 100) -> list[dict[str, Any]]:
-        blocks = self._read_all()
+    def list_blocks(
+        self,
+        limit: int = 100,
+        *,
+        tenant_id: str | None = None,
+    ) -> list[dict[str, Any]]:
         if limit <= 0:
             return []
+        blocks = self._read_all()
+        if tenant_id is not None:
+            target = _norm_tenant(tenant_id)
+            blocks = [b for b in blocks if _norm_tenant(b.get("tenant_id")) == target]
         return blocks[-limit:]
 
     def verify(self) -> dict[str, Any]:
@@ -184,6 +220,7 @@ class PostgresAuditLedger:
                     """
                     CREATE TABLE IF NOT EXISTS audit_ledger_blocks (
                         block_index BIGINT PRIMARY KEY,
+                        tenant_id TEXT NOT NULL DEFAULT 'default',
                         timestamp_utc TIMESTAMPTZ NOT NULL,
                         prev_hash TEXT NOT NULL,
                         lote_id TEXT NOT NULL,
@@ -197,11 +234,14 @@ class PostgresAuditLedger:
                 conn.execute(
                     "CREATE INDEX IF NOT EXISTS idx_audit_ledger_lote_id ON audit_ledger_blocks (lote_id)"
                 )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_audit_ledger_tenant_lote ON audit_ledger_blocks (tenant_id, lote_id)"
+                )
 
     @staticmethod
     def _row_to_block(row: Any) -> dict[str, Any]:
         if isinstance(row, dict):
-            return {
+            block: dict[str, Any] = {
                 "index": int(row["block_index"]),
                 "timestamp_utc": _iso_str(row["timestamp_utc"]),
                 "prev_hash": row["prev_hash"],
@@ -210,6 +250,21 @@ class PostgresAuditLedger:
                 "payload_summary": _decode_json(row["payload_summary_json"]),
                 "payload_hash": row["payload_hash"],
                 "hash": row["block_hash"],
+            }
+            if "tenant_id" in row:
+                block["tenant_id"] = _norm_tenant(row["tenant_id"])
+            return block
+        if len(row) >= 9:
+            return {
+                "index": int(row[0]),
+                "tenant_id": _norm_tenant(row[1]),
+                "timestamp_utc": _iso_str(row[2]),
+                "prev_hash": row[3],
+                "lote_id": row[4],
+                "event_type": row[5],
+                "payload_summary": _decode_json(row[6]),
+                "payload_hash": row[7],
+                "hash": row[8],
             }
         return {
             "index": int(row[0]),
@@ -222,11 +277,19 @@ class PostgresAuditLedger:
             "hash": row[7],
         }
 
-    def append(self, lote_id: str, event_type: str, payload: dict[str, Any]) -> dict[str, Any]:
+    def append(
+        self,
+        lote_id: str,
+        event_type: str,
+        payload: dict[str, Any],
+        *,
+        tenant_id: str = "default",
+    ) -> dict[str, Any]:
         if not lote_id.strip():
             raise ValueError("lote_id must be non-empty")
         if not event_type.strip():
             raise ValueError("event_type must be non-empty")
+        tid = _norm_tenant(tenant_id)
         with closing(self._connect()) as conn:
             with conn:
                 conn.execute("SELECT pg_advisory_xact_lock(%s)", (_PG_LEDGER_ADVISORY_LOCK_KEY,))
@@ -249,6 +312,7 @@ class PostgresAuditLedger:
                     "index": index,
                     "timestamp_utc": datetime.now(timezone.utc).isoformat(),
                     "prev_hash": prev_hash,
+                    "tenant_id": tid,
                     "lote_id": lote_id.strip(),
                     "event_type": event_type.strip(),
                     "payload_summary": summary,
@@ -258,12 +322,13 @@ class PostgresAuditLedger:
                 conn.execute(
                     """
                     INSERT INTO audit_ledger_blocks (
-                        block_index, timestamp_utc, prev_hash, lote_id, event_type,
+                        block_index, tenant_id, timestamp_utc, prev_hash, lote_id, event_type,
                         payload_summary_json, payload_hash, block_hash
-                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
                     """,
                     (
                         block["index"],
+                        block["tenant_id"],
                         block["timestamp_utc"],
                         block["prev_hash"],
                         block["lote_id"],
@@ -275,20 +340,39 @@ class PostgresAuditLedger:
                 )
                 return block
 
-    def list_blocks(self, limit: int = 100) -> list[dict[str, Any]]:
+    def list_blocks(
+        self,
+        limit: int = 100,
+        *,
+        tenant_id: str | None = None,
+    ) -> list[dict[str, Any]]:
         if limit <= 0:
             return []
+        safe_limit = min(limit, 10_000)
         with closing(self._connect()) as conn:
-            rows = conn.execute(
-                """
-                SELECT block_index, timestamp_utc, prev_hash, lote_id, event_type,
-                       payload_summary_json, payload_hash, block_hash
-                FROM audit_ledger_blocks
-                ORDER BY block_index DESC
-                LIMIT %s
-                """,
-                (min(limit, 10_000),),
-            ).fetchall()
+            if tenant_id is not None:
+                rows = conn.execute(
+                    """
+                    SELECT block_index, tenant_id, timestamp_utc, prev_hash, lote_id, event_type,
+                           payload_summary_json, payload_hash, block_hash
+                    FROM audit_ledger_blocks
+                    WHERE tenant_id = %s
+                    ORDER BY block_index DESC
+                    LIMIT %s
+                    """,
+                    (_norm_tenant(tenant_id), safe_limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT block_index, tenant_id, timestamp_utc, prev_hash, lote_id, event_type,
+                           payload_summary_json, payload_hash, block_hash
+                    FROM audit_ledger_blocks
+                    ORDER BY block_index DESC
+                    LIMIT %s
+                    """,
+                    (safe_limit,),
+                ).fetchall()
         blocks = [self._row_to_block(row) for row in rows]
         blocks.reverse()
         return blocks
@@ -297,7 +381,7 @@ class PostgresAuditLedger:
         with closing(self._connect()) as conn:
             rows = conn.execute(
                 """
-                SELECT block_index, timestamp_utc, prev_hash, lote_id, event_type,
+                SELECT block_index, tenant_id, timestamp_utc, prev_hash, lote_id, event_type,
                        payload_summary_json, payload_hash, block_hash
                 FROM audit_ledger_blocks
                 ORDER BY block_index ASC

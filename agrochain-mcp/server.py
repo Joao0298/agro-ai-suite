@@ -49,6 +49,7 @@ def registrar_lote_rastreavel(
     peso_toneladas: float,
     *,
     ledger: Any = None,
+    tenant_id: str = "default",
 ) -> Dict[str, Any]:
     """Registra um lote em memória com hash SHA-256 determinístico e ledger persistente opcional."""
     lote_id = f"LOT-2026-{len(_LEDGER) + 1:03d}"
@@ -62,11 +63,20 @@ def registrar_lote_rastreavel(
         "peso_toneladas": peso_toneladas,
         "timestamp_utc": ts,
         "hash_sha256": digest,
+        "tenant_id": tenant_id,
         "simulated": True,
     }
     _LEDGER[lote_id] = record
     if ledger is not None:
-        audit_block = ledger.append(lote_id, "agrochain_lot_registered", dict(record))
+        try:
+            audit_block = ledger.append(
+                lote_id,
+                "agrochain_lot_registered",
+                dict(record),
+                tenant_id=tenant_id,
+            )
+        except TypeError:
+            audit_block = ledger.append(lote_id, "agrochain_lot_registered", dict(record))
         return {**record, "audit_block": audit_block}
     return record
 

@@ -1,6 +1,6 @@
-# Guia de Deploy em Produção — AgroLog OS v2.2
+# Guia de Deploy em Produção — AgroLog OS v3.1
 
-Este guia cobre a operação multi-instância e multi-usuário do AgroLog OS com **PostgreSQL 16+ / Supabase**, autenticação **JWT/OAuth2** e observabilidade **Prometheus**.
+Este guia cobre a operação multi-tenant, multi-instância e multi-usuário do AgroLog OS com **PostgreSQL 16+ / Supabase**, autenticação **JWT/OAuth2**, **rate limiting**, **roteamento WhatsApp** e observabilidade **Prometheus**.
 
 ## 1. Docker Compose com PostgreSQL (Auto-hospedado)
 
@@ -10,34 +10,50 @@ cp .env.production.example .env
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 ```
 
-O banco inicializa automaticamente com [migrations/001_initial_postgres.sql](../migrations/001_initial_postgres.sql).
+Para bancos novos, o Postgres executa automaticamente os arquivos em `migrations/` (`001`, `002`, `003`). Para bancos existentes ou upgrades contínuos, use o runner idempotente:
+
+```bash
+# Inspecionar sem conectar
+python scripts/apply_migrations.py --dry-run
+
+# Aplicar migrações pendentes (usa env DATABASE_URL)
+python scripts/apply_migrations.py
+```
 
 ## 2. Supabase (PostgreSQL + Auth JWT)
 
-1. No SQL Editor do Supabase, execute `migrations/001_initial_postgres.sql`.
+1. Execute `python scripts/apply_migrations.py` com a `DATABASE_URL` do projeto (ou rode em ordem no SQL Editor: `migrations/001_initial_postgres.sql`, `migrations/002_iot_and_erp.sql` e `migrations/003_multitenant_and_roi.sql`).
 2. Configure no backend do Gateway:
    - `AGROLOG_ENV=production`
    - `DATABASE_URL=postgresql://postgres.<ref>:<senha>@<pooler>:5432/postgres`
    - `SUPABASE_JWT_SECRET=<jwt-secret-do-projeto>`
-3. Por padrão, usuários autenticados no Supabase (`role: "authenticated"`) recebem o papel `operator`. Para elevar para `approver` ou `admin`, defina `app_metadata.role` no usuário do Supabase.
+   - `AGROLOG_RATE_LIMIT_RPM=120`
+3. Por padrão, usuários autenticados no Supabase (`role: "authenticated"`) recebem o papel `operator`. Para elevar para `approver` ou `admin` e isolar por cooperativa/tenant, defina `app_metadata.role` e `app_metadata.tenant_id` no usuário do Supabase.
 
-## 3. Cloud Templates
+## 3. Canal WhatsApp Multi-Tenant (Meta Cloud API)
+
+Configure as variáveis opcionais:
+- `AGROLOG_WHATSAPP_VERIFY_TOKEN`: token usado no desafio `GET /api/v1/channels/whatsapp/webhook`.
+- `AGROLOG_WHATSAPP_APP_SECRET`: ativa validação HMAC `X-Hub-Signature-256` em `POST /api/v1/channels/whatsapp/webhook`.
+- `AGROLOG_WHATSAPP_TENANT_MAP`: JSON `{"<phone_number_id>": "<tenant_id>"}` para rotear automaticamente cada número WhatsApp para o tenant correto.
+
+## 4. Cloud Templates
 
 - **Render.com**: use [`deploy/render.yaml`](../deploy/render.yaml) (Blueprint com Gateway Docker + Postgres gerenciado + Dashboard estático).
 - **Google Cloud Run**: ajuste `PROJECT_ID`, `REGION` e `IMAGE_TAG` em [`deploy/cloudrun-service.yaml`](../deploy/cloudrun-service.yaml), crie os segredos no Secret Manager e execute `gcloud run services replace deploy/cloudrun-service.yaml --region=REGION`.
 
-## 4. Endpoints de Operação e Observabilidade
+## 5. Endpoints de Operação e Observabilidade
 
 | Endpoint | Autenticação | Uso |
 | :--- | :--- | :--- |
-| `GET /health` | Público | Liveness probe leve (`status`, `version`, `storage_backend`, `ai_configured`). |
-| `GET /ready` | Público | Readiness probe validando conectividade do banco (`200` ou `503`). |
-| `GET /metrics` | `X-Metrics-Token` ou RBAC | Scraping Prometheus (`text/plain; version=0.0.4`). |
-| `GET /api/v1/auth/me` | API Key ou JWT | Retorna `actor_id`, `role`, `authenticated` e `auth_method`. |
-| `GET /api/v1/status` | API Key ou JWT | Telemetria interna (skills, sandbox, dossiês, blocos do ledger, aprendizado). |
+| `GET /health` | Público (isento de rate limit) | Liveness probe leve (`status`, `version`, `storage_backend`, `ai_configured`). |
+| `GET /ready` | Público (isento de rate limit) | Readiness probe validando conectividade do banco (`200` ou `503`). |
+| `GET /metrics` | `X-Metrics-Token` ou RBAC (isento de rate limit) | Scraping Prometheus (`text/plain; version=0.0.4`). |
+| `GET /api/v1/auth/me` | API Key ou JWT | Retorna `actor_id`, `role`, `tenant_id`, `authenticated` e `auth_method`. |
+| `GET /api/v1/status` | API Key ou JWT | Telemetria interna isolada por tenant (skills, sandbox, dossiês, blocos do ledger, aprendizado). |
 
-Todas as respostas incluem o header `X-Request-ID`, correlacionado aos logs JSON estruturados (`agrolog.gateway`), nos quais chaves sensíveis (`api_key`, `token`, `authorization`, `secret`, `password`, `database_url`) são automaticamente redigidas.
+Todas as respostas incluem `X-Request-ID`, correlacionado aos logs JSON estruturados (`agrolog.gateway`), nos quais chaves sensíveis (`api_key`, `token`, `authorization`, `secret`, `password`, `database_url`) são automaticamente redigidas. Quando `AGROLOG_RATE_LIMIT_RPM > 0`, respostas também incluem `X-RateLimit-Remaining` e retornam `429` com `Retry-After` ao exceder a janela.
 
-## 5. Política Fail-Closed em Produção
+## 6. Política Fail-Closed & Isolamento Multi-Tenant
 
-Quando `AGROLOG_ENV=production` (ou `prod`), `RBACManager` ativa `enforce=True` automaticamente mesmo se `AGROLOG_ENFORCE_AUTH` não for definida. Nenhum endpoint operacional responde sem `X-API-Key` ou `Authorization: Bearer <JWT>` válido.
+Quando `AGROLOG_ENV=production` (ou `prod`), `RBACManager` ativa `enforce=True` automaticamente e `rate_limit_rpm` assume padrão `120` rpm. O isolamento por `tenant_id` abrange `store`, `HumanGate`, `ContinuousLearningEngine`, `AuditLedger`/`PostgresAuditLedger`, sandbox de arquivos (tenants não-default ficam em diretório irmão fora do sandbox `default`) e `/orchestrate`.

@@ -14,6 +14,7 @@ from agrolob_mcp.core import (
     cotacao_commodity_stub,
     estimativa_safra,
 )
+from agrolog_mcp.arbitrage import calcular_piso_minimo_antt, simular_arbitragem_multi_porto
 from agrolog_mcp.connectors import consultar_clima_corredor, consultar_ptax_bcb
 from agrolog_mcp.contracts import calcular_romaneio_contratual
 from agrolog_mcp.core import (
@@ -26,6 +27,7 @@ from agrolog_mcp.core import (
     registrar_romaneio_exportacao,
 )
 from agrolog_mcp.eudr import validar_conformidade_eudr
+from agrolog_mcp.vrp_solver import solve_vrp_deterministic
 from agrolog_mcp.xml_parser import extrair_documento_fiscal_xml
 from arquivos_baixados_mcp.sandbox import DownloadsSandbox
 
@@ -603,7 +605,12 @@ class AgroLogCopilotOrchestrator:
 
         ledger_block: dict[str, Any] | None = None
         if req.registrar_no_ledger:
-            ledger_block = self.ledger.append(req.lote_id, "dossier_generated", ledger_payload)
+            ledger_block = self.ledger.append(
+                req.lote_id,
+                "dossier_generated",
+                ledger_payload,
+                tenant_id=tenant_id,
+            )
             steps.append({
                 "step": len(steps) + 1,
                 "server": "agrolog-copilot",
@@ -751,6 +758,50 @@ class AgroLogCopilotOrchestrator:
                         int(args.get("dias", 5)),
                         allow_live=bool(args.get("allow_live", False)),
                         fetcher=self.weather_fetcher,
+                    ),
+                }
+            if t == "calcular_piso_minimo_antt":
+                return {
+                    "server": s, "tool": t,
+                    "result": calcular_piso_minimo_antt(
+                        distancia_km=float(args["distancia_km"]),
+                        eixos=int(args.get("eixos", 9)),
+                        retorno_vazio=bool(args.get("retorno_vazio", False)),
+                    ),
+                }
+            if t == "simular_arbitragem_multi_porto":
+                return {
+                    "server": s, "tool": t,
+                    "result": simular_arbitragem_multi_porto(
+                        origem=str(args["origem"]),
+                        peso_bruto_kg=float(args["peso_bruto_kg"]),
+                        umidade_percentual=float(args["umidade_percentual"]),
+                        impureza_percentual=float(args.get("impureza_percentual", 1.0)),
+                        fob_usd_tonelada=float(args["fob_usd_tonelada"]),
+                        cambio_brl_usd=float(args["cambio_brl_usd"]) if args.get("cambio_brl_usd") is not None else None,
+                        avariados_percentual=float(args.get("avariados_percentual", 0.0)),
+                        contrato_perfil=str(args.get("contrato_perfil", "padrao_exportacao_soja")),
+                        eixos=int(args.get("eixos", 9)),
+                        retorno_vazio=bool(args.get("retorno_vazio", False)),
+                        frete_override_por_porto=args.get("frete_override_por_porto"),
+                        fob_premio_por_porto_usd=args.get("fob_premio_por_porto_usd"),
+                        use_live_ptax=bool(args.get("use_live_ptax", False)),
+                        use_live_weather=bool(args.get("use_live_weather", False)),
+                        ptax_fetcher=self.ptax_fetcher,
+                        weather_fetcher=self.weather_fetcher,
+                    ),
+                }
+            if t == "otimizar_rotas_vrp":
+                return {
+                    "server": s, "tool": t,
+                    "result": solve_vrp_deterministic(
+                        depot=args["depot"],
+                        stops=args["stops"],
+                        vehicle_capacity_ton=float(args.get("vehicle_capacity_ton", 37.0)),
+                        clima=str(args.get("clima", "bom")),
+                        rain_days=int(args.get("rain_days", 0)),
+                        eixos=int(args.get("eixos", 9)),
+                        cost_per_km_brl=float(args.get("cost_per_km_brl", 7.8)),
                     ),
                 }
 

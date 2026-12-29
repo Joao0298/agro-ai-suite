@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AgroLog Copilot v2.3 — Orquestrador MCP (Cenário B)</title>
+  <title>AgroLog Copilot v3.1 — Orquestrador MCP (Cenário B)</title>
   <meta name="description" content="Camada de copiloto determinístico sobre NF-e/CT-e XML, contratos de balança, EUDR pré-DDS, hierarquia multi-agente e ledger auditável SHA-256." />
   <style>
     :root {
@@ -165,8 +165,8 @@
     <header class="panel">
       <div class="header-top">
         <div>
-          <h1>AgroLog Copilot v2.3 — Cenário B</h1>
-          <p>Orquestrador MCP determinístico sobre NF-e/CT-e XML, contratos de balança, EUDR pré-DDS, hierarquia multi-agente e ledger SHA-256.</p>
+          <h1>AgroLog Copilot v3.1 — Cenário B</h1>
+          <p>Orquestrador MCP determinístico sobre NF-e/CT-e XML, contratos de balança, EUDR pré-DDS, arbitragem ANTT, VRP 2-opt, multi-tenant e ledger SHA-256.</p>
         </div>
         <div class="badges">
           <span id="health-badge" class="badge">Conectando API...</span>
@@ -188,6 +188,10 @@
         <div class="field">
           <label for="auth-actor">Actor ID (auditoria)</label>
           <input id="auth-actor" type="text" placeholder="operador.agrolog" autocomplete="username" />
+        </div>
+        <div class="field" style="max-width:170px">
+          <label for="auth-tenant">Tenant ID (local)</label>
+          <input id="auth-tenant" type="text" placeholder="default" value="default" />
         </div>
         <button type="submit" class="btn">Aplicar Credenciais</button>
       </form>
@@ -279,6 +283,7 @@
                 <button type="submit" id="btn-run-dossier" class="btn btn-primary">Gerar Dossiê Auditável</button>
                 <button type="button" id="btn-export-html" class="btn">Exportar HTML/PDF</button>
                 <button type="button" id="btn-export-json" class="btn">Exportar JSON</button>
+                <button type="button" id="btn-export-eudr-zip" class="btn">Pacote EUDR (.zip)</button>
                 <button type="button" id="btn-refresh-files" class="btn">Atualizar Sandbox</button>
                 <label class="btn" style="cursor:pointer">
                   Enviar XML/CSV/XLSX
@@ -553,12 +558,13 @@
       };
       const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[m]));
 
-      const authState = { apiKey: '', bearerToken: '', actorId: '' };
+      const authState = { apiKey: '', bearerToken: '', actorId: '', tenantId: 'default' };
       const apiFetch = (url, opts = {}) => {
         const headers = new Headers(opts.headers || {});
         if (authState.apiKey) headers.set('X-API-Key', authState.apiKey);
         if (authState.bearerToken) headers.set('Authorization', `Bearer ${authState.bearerToken}`);
         if (authState.actorId) headers.set('X-Actor-Id', authState.actorId);
+        if (authState.tenantId) headers.set('X-Tenant-Id', authState.tenantId);
         return fetch(url, { ...opts, headers });
       };
 
@@ -567,8 +573,9 @@
         authState.apiKey = $('#auth-key').value.trim();
         authState.bearerToken = $('#auth-bearer').value.trim();
         authState.actorId = $('#auth-actor').value.trim();
+        authState.tenantId = $('#auth-tenant').value.trim() || 'default';
         if (authState.actorId) $('#a-operator').value = authState.actorId;
-        announce('Credenciais atualizadas em memória.');
+        announce('Credenciais e tenant atualizados em memória.');
         loadHealthAndFiles();
       });
 
@@ -604,6 +611,9 @@
         'agrolog-mcp': {
           paridade_exportacao: { fob_usd_tonelada: 435, cambio_brl_usd: 5.65, custos_origem_brl_tonelada: 315 },
           calcular_frete_porto: { peso_toneladas: 38, frete_brl: 9310, pedagio_brl: 460, estadia_brl: 0 },
+          calcular_piso_minimo_antt: { distancia_km: 620, eixos: 9, retorno_vazio: false },
+          simular_arbitragem_multi_porto: { origem: 'toledo_pr', peso_bruto_kg: 38000, umidade_percentual: 15.2, impureza_percentual: 1.4, fob_usd_tonelada: 435, cambio_brl_usd: 5.65, eixos: 9 },
+          otimizar_rotas_vrp: { depot: { id: 'TOLEDO', name: 'Toledo/PR', lat: -24.7136, lon: -53.7431 }, stops: [{ id: 'P1', name: 'Cascavel', lat: -24.9578, lon: -53.4595, demand_ton: 18 }, { id: 'P2', name: 'Marechal', lat: -24.5561, lon: -54.0569, demand_ton: 16 }], vehicle_capacity_ton: 37, clima: 'bom' },
           calcular_romaneio_contratual: { peso_bruto_kg: 38000, umidade_percentual: 15.2, impureza_percentual: 1.4, avariados_percentual: 0.5, perfil: 'padrao_exportacao_soja' },
           registrar_romaneio_exportacao: { peso_bruto_kg: 38000, umidade_percentual: 15.2, impureza_percentual: 1.4 },
           validar_conformidade_eudr: { car_code: 'PR-4127700-0123456789ABCDEF0123456789ABCDEF', geojson_geometry: { type: 'Point', coordinates: [-53.74, -24.71] }, area_ha_declarada: 3.5 },
@@ -807,6 +817,27 @@
       }
       $('#btn-export-html').addEventListener('click', () => exportDossier('html'));
       $('#btn-export-json').addEventListener('click', () => exportDossier('json'));
+      $('#btn-export-eudr-zip').addEventListener('click', async () => {
+        const lote = $('#d-lote').value.trim();
+        if (!lote) return;
+        try {
+          const res = await apiFetch(`/api/v1/dossier/${encodeURIComponent(lote)}/eudr-package`);
+          if (!res.ok) {
+            const text = await res.text();
+            throw new Error(text || `HTTP ${res.status}`);
+          }
+          const blob = await res.blob();
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `eudr_traces_${lote}.zip`;
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 30000);
+          announce(`Pacote EUDR ZIP baixado para ${lote}.`);
+        } catch (err) {
+          $('#dossier-json').textContent = JSON.stringify({ error: err.message }, null, 2);
+        }
+      });
 
       // EUDR, Hierarchy & Learning
       $('#eudr-form').addEventListener('submit', async e => {

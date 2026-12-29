@@ -1,9 +1,10 @@
-"""FastAPI Gateway unificado v3.0: WhatsApp/OCR, Arbitragem ANTT, VRP 2-opt, EUDR TRACES ZIP e Multi-Tenant SaaS."""
+"""FastAPI Gateway unificado v3.1: Hardening Multi-Tenant (Ledger/Sandbox), Rate Limiting, WhatsApp Routing e Arbitragem/VRP/EUDR."""
 
 from __future__ import annotations
 
 import base64
 from dataclasses import asdict
+import hashlib
 import hmac
 import json
 import os
@@ -40,7 +41,7 @@ from agrolog_copilot.adapters import (
     get_adapters_status,
     parse_mqtt_silo_payload,
 )
-from agrolog_copilot.auth import RBACManager, sanitize_tenant_id
+from agrolog_copilot.auth import RBACManager, is_production_env, sanitize_tenant_id
 from agrolog_copilot.ledger import create_audit_ledger
 from agrolog_copilot.orchestrator import (
     AgroLogCopilotOrchestrator,
@@ -57,16 +58,23 @@ from agrolog_mcp.xml_parser import extrair_documento_fiscal_xml
 from arquivos_baixados_mcp.sandbox import DownloadsSandbox
 from gateway.ai_service import AIServiceUnavailableError, AgroLogAIService
 from gateway.analytics import compute_roi_summary, render_roi_csv
-from gateway.channels import handle_whatsapp_message, parse_whatsapp_webhook, verify_meta_signature
+from gateway.channels import (
+    handle_whatsapp_message,
+    parse_whatsapp_tenant_map,
+    parse_whatsapp_webhook,
+    verify_meta_signature,
+)
 from gateway.observability import MetricsRegistry, log_structured_event
+from gateway.rate_limit import SlidingWindowRateLimiter
 
 _COPILOT_ROOT = _REPO_ROOT / "agrolog-copilot"
 _STATIC_DIR = _COPILOT_ROOT / "src" / "agrolog_copilot" / "static"
 _SAMPLES_DIR = _COPILOT_ROOT / "samples"
-_APP_VERSION = "3.0.0"
+_APP_VERSION = "3.1.0"
 _SAFE_UPLOAD_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,120}$")
 _ALLOWED_UPLOAD_EXTENSIONS = frozenset({".xml", ".csv", ".xlsx"})
 _SAFE_LOTE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_RATE_LIMIT_EXEMPT_PATHS = frozenset({"/health", "/ready", "/metrics"})
 _DEFAULT_CORS_ORIGINS = [
     "http://localhost:3000",
     "http://127.0.0.1:3000",
@@ -223,6 +231,8 @@ def create_gateway_app(
     metrics_token: str | None = None,
     whatsapp_verify_token: str | None = None,
     whatsapp_app_secret: str | None = None,
+    whatsapp_tenant_map: dict[str, str] | None = None,
+    rate_limit_rpm: int | None = None,
     ai_service: AgroLogAIService | None = None,
     ptax_fetcher: Callable[[str, float], dict[str, Any]] | None = None,
     weather_fetcher: Callable[[str, float], dict[str, Any]] | None = None,
@@ -272,7 +282,39 @@ def create_gateway_app(
         else (os.getenv("AGROLOG_WHATSAPP_APP_SECRET") or "")
     ).strip() or None
 
+    if whatsapp_tenant_map is not None:
+        resolved_wa_tenant_map: dict[str, str] = {
+            str(k).strip(): sanitize_tenant_id(str(v))
+            for k, v in whatsapp_tenant_map.items()
+            if str(k).strip()
+        }
+    else:
+        resolved_wa_tenant_map = parse_whatsapp_tenant_map(os.getenv("AGROLOG_WHATSAPP_TENANT_MAP"))
+
+    if rate_limit_rpm is not None:
+        resolved_rpm = max(0, int(rate_limit_rpm))
+    else:
+        raw_rpm = (os.getenv("AGROLOG_RATE_LIMIT_RPM") or "").strip()
+        if raw_rpm:
+            resolved_rpm = max(0, int(raw_rpm))
+        elif is_production_env():
+            resolved_rpm = 120
+        else:
+            resolved_rpm = 0
+
+    rate_limiter = SlidingWindowRateLimiter(resolved_rpm, 60.0) if resolved_rpm > 0 else None
+
     sandbox = DownloadsSandbox(resolved_downloads)
+    tenant_sandbox_root = resolved_downloads.parent / f".tenants_{resolved_downloads.name}"
+
+    def _sandbox_for_tenant(tenant_id: str) -> DownloadsSandbox:
+        safe_tid = sanitize_tenant_id(tenant_id)
+        if safe_tid == "default":
+            return sandbox
+        tenant_dir = tenant_sandbox_root / safe_tid
+        tenant_dir.mkdir(parents=True, exist_ok=True)
+        return DownloadsSandbox(tenant_dir)
+
     ledger = create_audit_ledger(resolved_ledger, database_url=resolved_db_url)
     store = create_copilot_store(resolved_db, database_url=resolved_db_url)
     storage_backend = getattr(store, "backend_name", "sqlite")
@@ -295,6 +337,7 @@ def create_gateway_app(
         learning_engine=learning_engine,
         ptax_fetcher=ptax_fetcher,
         weather_fetcher=weather_fetcher,
+        sandbox_resolver=_sandbox_for_tenant,
     )
     copilot_orchestrator = AgroLogCopilotOrchestrator(
         sandbox,
@@ -304,14 +347,6 @@ def create_gateway_app(
         weather_fetcher=weather_fetcher,
     )
     hierarchy = HierarchicalAgentSystem(agent_orchestrator, learning_engine)
-
-    def _sandbox_for_tenant(tenant_id: str) -> DownloadsSandbox:
-        safe_tid = sanitize_tenant_id(tenant_id)
-        if safe_tid == "default":
-            return sandbox
-        tenant_dir = resolved_downloads / "tenants" / safe_tid
-        tenant_dir.mkdir(parents=True, exist_ok=True)
-        return DownloadsSandbox(tenant_dir)
 
     def _copilot_for_tenant(tenant_id: str) -> AgroLogCopilotOrchestrator:
         safe_tid = sanitize_tenant_id(tenant_id)
@@ -338,6 +373,8 @@ def create_gateway_app(
     api.state.rbac = rbac
     api.state.metrics = metrics
     api.state.metrics_token = resolved_metrics_token
+    api.state.rate_limiter = rate_limiter
+    api.state.whatsapp_tenant_map = resolved_wa_tenant_map
     api.state.ai_service = resolved_ai_service
     api.state.learning_engine = learning_engine
     api.state.agent_orchestrator = agent_orchestrator
@@ -351,10 +388,34 @@ def create_gateway_app(
         started = time.perf_counter()
         metrics.inc_in_flight()
         status_code = 500
+        remaining_quota: int | None = None
         try:
+            if rate_limiter is not None and request.url.path not in _RATE_LIMIT_EXEMPT_PATHS:
+                raw_api_key = (request.headers.get("X-API-Key") or "").strip()
+                if raw_api_key:
+                    rl_key = "k:" + hashlib.sha256(raw_api_key.encode("utf-8")).hexdigest()[:16]
+                else:
+                    client_host = request.client.host if request.client else "unknown"
+                    rl_key = f"ip:{client_host}"
+                allowed, remaining, retry_after = rate_limiter.check(rl_key)
+                if not allowed:
+                    status_code = 429
+                    return JSONResponse(
+                        {"detail": "Limite de requisições excedido"},
+                        status_code=429,
+                        headers={
+                            "Retry-After": str(retry_after),
+                            "X-RateLimit-Remaining": "0",
+                            "X-Request-ID": req_id,
+                        },
+                    )
+                remaining_quota = remaining
+
             response = await call_next(request)
             status_code = response.status_code
             response.headers["X-Request-ID"] = req_id
+            if remaining_quota is not None and remaining_quota >= 0:
+                response.headers["X-RateLimit-Remaining"] = str(remaining_quota)
             return response
         finally:
             duration_s = time.perf_counter() - started
@@ -459,7 +520,7 @@ def create_gateway_app(
             "whatsapp_webhook_hmac": bool(resolved_wa_app_secret),
             "skills_loaded": len(agent_orchestrator.skills),
             "sandbox_files": len(tenant_sb.list_files()),
-            "ledger_blocks": len(ledger.list_blocks(limit=10_000)),
+            "ledger_blocks": len(ledger.list_blocks(limit=10_000, tenant_id=actor.tenant_id)),
             "dossiers_stored": len(store.list_dossiers(limit=500, tenant_id=actor.tenant_id)),
             "learning_events": len(learning_engine.list_events(limit=1000, tenant_id=actor.tenant_id)),
         }
@@ -595,15 +656,16 @@ def create_gateway_app(
     @api.post("/api/v1/channels/whatsapp/webhook")
     async def whatsapp_webhook(request: Request) -> Dict[str, Any]:
         raw_body = await request.body()
-        if resolved_wa_app_secret:
+        hmac_mode = bool(resolved_wa_app_secret)
+        if hmac_mode:
             sig = request.headers.get("X-Hub-Signature-256")
             if not verify_meta_signature(raw_body, sig, resolved_wa_app_secret):
                 raise HTTPException(status_code=403, detail="Assinatura HMAC X-Hub-Signature-256 inválida")
-            tenant_id = sanitize_tenant_id(request.headers.get("X-Tenant-Id"))
             requested_by = "whatsapp-webhook"
+            fallback_tenant = sanitize_tenant_id(request.headers.get("X-Tenant-Id"))
         else:
             actor = rbac.authorize(request, ("operator", "approver", "admin"))
-            tenant_id = actor.tenant_id
+            fallback_tenant = actor.tenant_id
             requested_by = actor.actor_id
 
         try:
@@ -613,6 +675,12 @@ def create_gateway_app(
 
         try:
             normalized = parse_whatsapp_webhook(payload)
+            if hmac_mode:
+                phone_id = normalized.get("phone_number_id")
+                mapped_tenant = resolved_wa_tenant_map.get(phone_id) if phone_id else None
+                tenant_id = mapped_tenant if mapped_tenant else fallback_tenant
+            else:
+                tenant_id = fallback_tenant
             return handle_whatsapp_message(
                 normalized,
                 ai_service=resolved_ai_service,
@@ -998,9 +1066,9 @@ def create_gateway_app(
 
     @api.get("/api/v1/ledger")
     def get_ledger(request: Request, limit: int = Query(default=100, ge=1, le=500)) -> Dict[str, Any]:
-        rbac.authorize(request, ("viewer", "operator", "approver", "admin"))
-        blocks = ledger.list_blocks(limit=limit)
-        return {"blocks": blocks, "count": len(blocks)}
+        actor = rbac.authorize(request, ("viewer", "operator", "approver", "admin"))
+        blocks = ledger.list_blocks(limit=limit, tenant_id=actor.tenant_id)
+        return {"tenant_id": actor.tenant_id, "blocks": blocks, "count": len(blocks)}
 
     @api.get("/api/v1/ledger/verify")
     def verify_ledger(request: Request) -> Dict[str, Any]:

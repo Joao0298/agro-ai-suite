@@ -104,6 +104,16 @@ O ecossistema integra [agrolog-dashboard](./agrolog-dashboard) (React 19), [agro
 - **Track 4 — Fiscal SEFAZ Mod-11 & Pacote EUDR TRACES NT:** validação de chave 44 dígitos Mod-11, DV de CNPJ e CFOP/NCM agro em `xml_parser.py`, exportação de pacote pré-DDS (`GET /api/v1/dossier/{lote_id}/eudr-package` `.zip` com `manifest_traces_nt.json`, `geometry.geojson`, `dossier.json`, `dossier.html` e `SHA256SUMS.txt`) e mapa vetorial interativo `EudrGeoMap.tsx` (WGS84, pure SVG).
 - **Track 5 — Multi-Tenant SaaS & ROI Executivo:** migração [`migrations/003_multitenant_and_roi.sql`](./migrations/003_multitenant_and_roi.sql), isolamento por `tenant_id` (anti-spoofing quando `auth` está ativo) em `store.py`, `HumanGate`, `learning.py`, sandbox de arquivos e painel de ROI (`GET /api/v1/analytics/roi` e `GET /api/v1/analytics/roi/export?format=csv` — valores financeiros protegidos explicitamente indicativos).
 
+## AgroLog OS v3.1 — Hardening Multi-Tenant, Rate Limiting & Migration Runner
+
+- **Ledger SHA-256 Multi-Tenant:** `AuditLedger` (JSONL) e `PostgresAuditLedger` agora gravam e filtram `tenant_id` em `append`, `list_blocks`, `GET /api/v1/ledger` e `GET /api/v1/status`, mantendo compatibilidade retroativa com blocos legados.
+- **Sandbox Isolada em `/orchestrate` e Diretório Irmão:** tenants não-default ficam em `.tenants_<sandbox>/<tenant_id>` fora do sandbox `default`, e `AgroLogOrchestrator` usa `sandbox_resolver` em `_run_ingest_romaneio` para impedir leitura cruzada.
+- **Allowlist MCP Completa:** `POST /api/v1/mcp/invoke` e o Console MCP da UI estática agora expõem `calcular_piso_minimo_antt`, `simular_arbitragem_multi_porto` e `otimizar_rotas_vrp`.
+- **Rate Limiting Deslizante:** [`gateway/rate_limit.py`](./gateway/rate_limit.py) (`AGROLOG_RATE_LIMIT_RPM`, padrão `120` rpm em produção, `0` em dev/testes; `/health`, `/ready` e `/metrics` isentos).
+- **Roteamento WhatsApp Multi-Tenant:** `AGROLOG_WHATSAPP_TENANT_MAP` mapeia `phone_number_id` (Meta Cloud API) para `tenant_id` no modo HMAC antes do fallback `X-Tenant-Id`.
+- **Runner de Migrações:** `.venv/bin/python scripts/apply_migrations.py --dry-run` (aplica `001`→`002`→`003` em ordem lexical e registra em `schema_migrations`).
+- **UI Estática Sincronizada (`v3.1`):** campo `Tenant ID`, download do pacote `EUDR TRACES (.zip)` e presets v3.0 no Console MCP.
+
 ```bash
 # Backend + Testes + Lint
 python3 -m venv .venv

@@ -1,4 +1,4 @@
-# Manifesto Knative / Google Cloud Run para AgroLog OS Gateway v2.2
+# Manifesto Knative / Google Cloud Run para AgroLog OS Gateway v3.1
 # Substitua PROJECT_ID, REGION e IMAGE_TAG antes de aplicar com:
 #   gcloud run services replace deploy/cloudrun-service.yaml --region=REGION
 apiVersion: serving.knative.dev/v1
@@ -24,6 +24,8 @@ spec:
               value: production
             - name: AGROLOG_ENFORCE_AUTH
               value: "true"
+            - name: AGROLOG_RATE_LIMIT_RPM
+              value: "120"
             - name: AGROLOG_GEMINI_MODEL
               value: gemini-helium
             - name: DATABASE_URL
@@ -46,6 +48,20 @@ spec:
                 secretKeyRef:
                   name: agrolog-gemini-api-key
                   key: latest
+            - name: AGROLOG_WHATSAPP_VERIFY_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: agrolog-whatsapp-verify-token
+                  key: latest
+                  optional: true
+            - name: AGROLOG_WHATSAPP_APP_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: agrolog-whatsapp-app-secret
+                  key: latest
+                  optional: true
+            - name: AGROLOG_WHATSAPP_TENANT_MAP
+              value: "{}"
             - name: AGROLOG_CORS_ORIGINS
               value: https://painel.sua-empresa.com.br
           livenessProbe:
